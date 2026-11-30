@@ -17,6 +17,11 @@ class PsxRuntime;
 //   +0x08 s32 distance                   +0x2C     pointer, 0 outside the field (title, ...)
 // Nothing is written unless that engine is loaded (its camera code is found) and the field
 // camera is active, and only while the stick is pushed.
+//
+// The engine also keeps a byte that is 1 while a cutscene runs or a full-screen menu (items,
+// equipment, status...) is open, and 0 in normal play (0x800EB9A7 EU, 0x800EB9AF US). The camera
+// struct stays "active" then, so that byte is what keeps the stick from turning a camera nobody
+// sees. Its address is read from the engine's two small setter functions that write it.
 class FreeCamera {
 public:
     // Range of the tilt (the game's own value is -384; less negative = flatter view)
@@ -28,7 +33,7 @@ public:
     bool apply(PsxRuntime& rt, float stick_x, float stick_y, u32 fps);
 
     // Why the last apply() did or did not move the camera (for the game log)
-    enum class Status : u8 { Idle, Moved, OtherProgram, NotField, AtLimit };
+    enum class Status : u8 { Idle, Moved, OtherProgram, NotField, Scene, AtLimit };
     [[nodiscard]] Status status() const noexcept { return status_; }
     [[nodiscard]] static const char* status_text(Status s) noexcept;
 
@@ -36,6 +41,8 @@ public:
     // camera() is then the struct's address
     [[nodiscard]] bool supported(PsxRuntime& rt);
     [[nodiscard]] u32 camera() const noexcept { return camera_; }
+    // Address of the cutscene / full-screen menu byte, 0 when the engine code holding it was not found
+    [[nodiscard]] u32 scene_flag(PsxRuntime& rt);
     // Struct fields the last apply() checked (for the game log when the camera is not used)
     [[nodiscard]] u32 last_active() const noexcept { return last_active_; }
     [[nodiscard]] u32 last_ptr() const noexcept { return last_ptr_; }
@@ -47,6 +54,7 @@ public:
 private:
     u32 sig_addr_ = 0; // Where the engine's camera code was last found
     u32 camera_ = 0;   // Camera struct address read from that code
+    u32 scene_sig_ = 0; // Where the setter functions of the scene byte were last found
     u32 last_active_ = 0, last_ptr_ = 0;
     s32 last_dist_ = 0;
     Status status_ = Status::Idle;

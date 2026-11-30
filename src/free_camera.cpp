@@ -26,6 +26,27 @@ u32 camera_at(PsxRuntime& rt, u32 a) {
     return cam >= CAM_LO && cam < CAM_HI ? cam : 0;
 }
 
+// Scene byte setters: "lui v0,0x800F / jr ra / sb a0,imm(v0)" twice in a row, the second for the
+// byte 0x1D further on (EU 0x800CB64C -> 0x800EB9A7, US 0x800CB654 -> 0x800EB9AF)
+constexpr u32 SCENE_FROM = 0x800CA000u, SCENE_TO = 0x800CD000u;
+constexpr u32 SIG_JR_RA = 0x03E00008u, SIG_SB_A0 = 0xA0440000u; // sb a0,imm(v0)
+constexpr u32 SCENE_LO = 0x800EB000u, SCENE_HI = 0x800EC000u;
+
+// Byte a "lui / jr ra / sb a0" setter at a writes, or 0
+u32 setter_at(PsxRuntime& rt, u32 a) {
+    if (rt.read32(a) != SIG_LUI || rt.read32(a + 4u) != SIG_JR_RA) return 0;
+    const u32 sb = rt.read32(a + 8u);
+    if ((sb & 0xFFFF0000u) != SIG_SB_A0) return 0;
+    return 0x800F0000u + static_cast<u32>(static_cast<s32>(static_cast<s16>(sb & 0xFFFFu)));
+}
+
+// Scene byte the setter pair at a writes, or 0
+u32 scene_at(PsxRuntime& rt, u32 a) {
+    const u32 flag = setter_at(rt, a);
+    if (flag < SCENE_LO || flag >= SCENE_HI) return 0;
+    return setter_at(rt, a + 12u) == flag + 0x1Du ? flag : 0;
+}
+
 constexpr float YAW_PER_SECOND   = 2048.0f; // Half a turn per second at full tilt
 constexpr float PITCH_PER_SECOND = 640.0f;
 } // namespace
@@ -48,6 +69,18 @@ bool FreeCamera::supported(PsxRuntime& rt) {
     return false;
 }
 
+u32 FreeCamera::scene_flag(PsxRuntime& rt) {
+    if (scene_sig_ != 0) {
+        const u32 flag = scene_at(rt, scene_sig_);
+        if (flag != 0) return flag;
+    }
+    for (u32 a = SCENE_FROM; a < SCENE_TO; a += 4u) {
+        const u32 flag = scene_at(rt, a);
+        if (flag != 0) { scene_sig_ = a; return flag; }
+    }
+    return 0;
+}
+
 float FreeCamera::shape(float raw, float dead_zone) noexcept {
     const float a = std::fabs(raw);
     if (a <= dead_zone) return 0.0f;
@@ -63,6 +96,7 @@ const char* FreeCamera::status_text(Status s) noexcept {
         case Status::Moved:        return "camera turned";
         case Status::OtherProgram: return "field engine (BATTLE.PRG) not loaded: intro, title, ending";
         case Status::NotField:     return "field camera not in use (menu, cutscene, title)";
+        case Status::Scene:        return "cutscene or full-screen menu";
         case Status::AtLimit:      return "tilt at its limit";
     }
     return "?";
@@ -83,6 +117,12 @@ bool FreeCamera::apply(PsxRuntime& rt, float stick_x, float stick_y, u32 fps) {
     last_active_ = active; last_ptr_ = ptr; last_dist_ = dist;
     if (active != 1u || ptr < 0x80000000u || ptr >= 0x80200000u || dist <= 0 || dist > 0x4000) {
         status_ = Status::NotField;
+        return false;
+    }
+    // Not found (another release) = no check, as before
+    const u32 scene = scene_flag(rt);
+    if (scene != 0 && rt.read8(scene) != 0u) {
+        status_ = Status::Scene;
         return false;
     }
 

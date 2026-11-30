@@ -805,6 +805,17 @@ void test_free_camera() {
     FreeCamera cam2;
     CHECK(cam2.apply(rt2, 1.0f, 0.0f, 50u) && cam2.camera() == C2 && rt2.read32(C2) == 0x800u + 41u,
           "Struct address taken from the engine code");
+
+    // Cutscene / full-screen menu byte, address read from its two setter functions (US layout)
+    rt2.write32(0x800CB654u, 0x3C02800Fu); rt2.write32(0x800CB658u, 0x03E00008u); rt2.write32(0x800CB65Cu, 0xA044B9AFu);
+    rt2.write32(0x800CB660u, 0x3C02800Fu); rt2.write32(0x800CB664u, 0x03E00008u); rt2.write32(0x800CB668u, 0xA044B9CCu);
+    CHECK(cam2.scene_flag(rt2) == 0x800EB9AFu, "Scene byte address taken from the engine code");
+    rt2.write8(0x800EB9AFu, 1u);
+    const u32 yaw2 = rt2.read32(C2);
+    CHECK(!cam2.apply(rt2, 1.0f, 0.0f, 50u) && rt2.read32(C2) == yaw2 && cam2.status() == FreeCamera::Status::Scene,
+          "Cutscene or full-screen menu: camera not touched");
+    rt2.write8(0x800EB9AFu, 0u);
+    CHECK(cam2.apply(rt2, 1.0f, 0.0f, 50u), "Back in play: camera turns again");
 }
 
 // GP1(03h) display off: the picture must be black (the game hides VRAM set-up before movies)
