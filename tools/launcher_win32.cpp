@@ -557,7 +557,7 @@ void build_controls(LauncherState& st) {
                             L"(süper örnekleme). 1080p ekranda 7× ya da 8× seçin."),
          SS_LEFT, LX, y, IW, 36, 0);
     y += 44;
-    add_check(st, txt(L"Frame interpolation: 50 instead of 25 fps (graphics card renderer, 2× and up; experimental)", L"Ara kare üretimi: 25 yerine 50 fps görüntü (ekran kartı çizimi, 2× ve üstü; deneysel)"), LX, y, IW, 20,
+    add_check(st, txt(L"Frame interpolation: 50 instead of 25 fps (graphics card renderer, 2× and up)", L"Ara kare üretimi: 25 yerine 50 fps görüntü (ekran kartı çizimi, 2× ve üstü)"), LX, y, IW, 20,
               ID_INTERP_CHECK, s.frame_interp);
 
     // --- Ekran: window, aspect ratio, filter ---

@@ -66,12 +66,13 @@ that file to play (no console window opens):
     by pixel value (about 90% of corners); when several points fall on the same pixel, that corner
     stays at its original position. The game itself and the original (1×) picture do not change.
   - **Widen the 3D scene to the ratio:** when on, the 3D scene is not stretched at wide ratios and
-    more of it shows at the sides (no gaps at the edges were seen in the scenes tried). 2D text and
-    gauges (HP/MP, menus, damage numbers, effects) are not stretched at internal resolution 2× and
-    up: the 2D layer stays in the middle of the screen as one piece with its original 4:3 layout
-    (so gauges such as HP/MP sit near the edge of the 4:3 area, not the edge of the screen). At 1×
-    and with "Vertex precision" off, 2D elements are still stretched. When off, the picture is
-    stretched to the chosen ratio.
+    more of it shows at the sides (in some cutscenes the game draws nothing outside 4:3, so black
+    strips show at the edges). 2D text and gauges (HP/MP, menus, damage numbers, effects) are not
+    stretched at internal resolution 2× and up: the 2D layer stays in the middle of the screen as
+    one piece with its original 4:3 layout (so gauges such as HP/MP sit near the edge of the 4:3
+    area, not the edge of the screen). Full-screen menu and map backgrounds stay in the 4:3 area
+    too, with black strips beside them. At 1× and with "Vertex precision" off, 2D elements are still
+    stretched. When off, the picture is stretched to the chosen ratio.
   - In window mode the window keeps the chosen ratio (when you drag its edge and when you change
     the ratio with F3), so no black bars are left around it. In fullscreen choose your screen's
     ratio (for example 16:9 on a 16:9 monitor) or use "fill". Integer scaling only applies at 1×
@@ -93,14 +94,16 @@ that file to play (no console window opens):
     `80012345 03E7`; `[Name] off` is a disabled cheat). Supported types: 80, 30, D0–D3, E0–E3. Codes
     are specific to the game's release (European release: SLES-02754). "Open cheat file…" creates
     the file with an explanation.
-  - **Frame interpolation (Graphics page, experimental):** the game shows a new frame every 2
+  - **Frame interpolation (Graphics page):** the game shows a new frame every 2
     vblanks (25 fps). When on, before each new frame an in-between frame is shown that draws every
     polygon exactly halfway between its place in the previous and the new frame, so the picture
     runs at 50 fps. The game itself does not change (its logic keeps running at 25 fps). The cost
     is that the new frame appears 1 vblank (20 ms) later. No in-between frame is made at scene
     changes, when the game slows down, in videos, or for polygons that cannot be found in both
-    frames or jump too far; those polygons are drawn at their new place. Text and gauges (sprites)
-    stay in place. Only works with the graphics card renderer at 2× internal resolution and up.
+    frames or jump too far; those polygons are drawn at their new place. Corners that touch in the
+    new frame stay joined in the in-between frame, so no cracks open between polygons. The 2D layer
+    (text, gauges, menus, the small map) stays in place. Only works with the graphics card renderer
+    at 2× internal resolution and up (so not on Linux / Android).
     Command line: `--interp 0/1`.
   - **Texture packs:** PNGs placed in the `dokular` folder next to the exe are drawn in place of the
     game's textures (at 2× internal resolution and up, with both renderers; the game itself and the
@@ -377,7 +380,7 @@ The US release (SLUS-01040) has no such protection.
    angle, without being tied to the game's 45-degree L1/R1 steps. Walking direction follows the
    camera; L1/R1 still work and snap to the nearest 45-degree angle. The camera only changes when
    you touch the right stick and while the game is using its field camera (it does nothing on the
-   title screen). It can be turned off on the **Controls** page (`free_camera=0`). Works on the
+   title screen, cutscenes or full-screen menus). It can be turned off on the **Controls** page (`free_camera=0`). Works on the
    European and US releases.
 
    Controller buttons can be changed on the **Controls** page of the settings window (stored in

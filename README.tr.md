@@ -61,11 +61,13 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
     değeriyle yapılır (köşelerin ~%90'ı); aynı piksele düşen birden fazla nokta varsa o köşe
     orijinal konumunda kalır. Oyunun kendisi ve orijinal (1×) görüntü değişmez.
   - **3D sahneyi orana göre genişlet:** açıksa geniş oranlarda 3D sahne esnetilmez, yanlara
-    doğru daha fazlası görünür (denenen sahnelerde kenarlarda boşluk görülmedi). 2D yazılar ve
-    göstergeler (HP/MP, menüler, hasar sayıları, efektler) iç çözünürlük 2× ve üstündeyken
-    esnetilmez: 2D katman bir bütün olarak ekranın ortasında asıl 4:3 düzeniyle durur (HP/MP
-    gibi göstergeler bu yüzden ekran kenarına değil 4:3 alanın kenarına yakın görünür). 1×'te ve
-    "Köşe hassasiyeti" kapalıyken 2D öğeler yine esner. Kapalıysa görüntü seçilen orana esnetilir.
+    doğru daha fazlası görünür (bazı ara sahnelerde oyun 4:3 dışını hiç çizmediği için kenarlarda
+    siyah şerit kalır). 2D yazılar ve göstergeler (HP/MP, menüler, hasar sayıları, efektler) iç
+    çözünürlük 2× ve üstündeyken esnetilmez: 2D katman bir bütün olarak ekranın ortasında asıl 4:3
+    düzeniyle durur (HP/MP gibi göstergeler bu yüzden ekran kenarına değil 4:3 alanın kenarına
+    yakın görünür). Tam ekran menü ve harita arka planları da 4:3 alanda kalır, yanlarında siyah
+    şerit olur. 1×'te ve "Köşe hassasiyeti" kapalıyken 2D öğeler yine esner. Kapalıysa görüntü
+    seçilen orana esnetilir.
   - Pencere kipinde pencere seçilen oranı korur (kenarından sürükleyince ve F3 ile oran
     değiştirince), bu yüzden etrafta siyah bant kalmaz. Tam ekranda ekranınızın oranını seçin
     (ör. 16:9 monitörde 16:9) ya da "doldur"u kullanın. Tam sayı ölçekleme yalnızca 1× iç
@@ -85,14 +87,16 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
     dosyasına GameShark / Action Replay biçiminde yazılır (`[Hile adı]` satırı, altında `80012345 03E7`
     gibi kodlar; `[Ad] off` kapalı hile). Desteklenen türler: 80, 30, D0–D3, E0–E3. Kodlar oyunun
     sürümüne özeldir (Avrupa sürümü: SLES-02754). "Hile dosyasını aç…" dosyayı açıklamasıyla oluşturur.
-  - **Ara kare üretimi (Grafik sayfası, deneysel):** oyun 2 vblank'te bir yeni kare gösterir
+  - **Ara kare üretimi (Grafik sayfası):** oyun 2 vblank'te bir yeni kare gösterir
     (25 fps). Açıkken her yeni karenin öncesinde, her poligonu önceki ve yeni karedeki yerinin tam
     ortasında çizen bir ara kare gösterilir; görüntü 50 fps akar. Oyunun kendisi değişmez (oyun
     mantığı 25 fps çalışmaya devam eder). Bunun bedeli, yeni karenin 1 vblank (20 ms) geç
     görünmesidir. Sahne değişimlerinde, oyunun yavaşladığı anlarda, videolarda ve iki kare
     arasında bulunamayan ya da çok uzağa sıçrayan poligonlarda ara kare yapılmaz; o poligonlar
-    yeni karedeki yerinde çizilir. Yazılar ve göstergeler (sprite'lar) yerinde kalır. Yalnızca
-    ekran kartı çiziminde ve 2× ve üstü iç çözünürlükte çalışır. Komut satırı: `--interp 0/1`.
+    yeni karedeki yerinde çizilir. Yeni karede birbirine değen köşeler ara karede de birleşik
+    kalır, poligonlar arasında çatlak açılmaz. 2D katman (yazılar, göstergeler, menüler, küçük
+    harita) yerinde kalır. Yalnızca ekran kartı çiziminde ve 2× ve üstü iç çözünürlükte çalışır
+    (Linux / Android'de yok). Komut satırı: `--interp 0/1`.
   - **Doku paketleri:** exe'nin yanındaki `dokular` klasörüne konan PNG'ler oyunun dokularının yerine
     çizilir (2× ve üstü iç çözünürlükte, iki çizim yolunda da; oyunun kendisi ve 1× görüntü değişmez).
     Paket hazırlamak için Gelişmiş sayfasında "Oyunun dokularını dök" açılır: oyun bir dokuyu her
@@ -347,7 +351,7 @@ ABD sürümünde (SLUS-01040) bu koruma yoktur.
    **Serbest kamera:** Sağ çubuk kamerayı oyunun 45 derecelik L1/R1 adımlarına bağlı kalmadan
    istediğiniz açıya döndürür (sağ-sol) ve eğer (yukarı-aşağı). Yürüyüş yönü kameraya uyar; L1/R1
    yine çalışır ve en yakın 45 derecelik açıya oturur. Kamera yalnızca sağ çubuğa dokunduğunuzda ve
-   oyun alan kamerasını kullanırken değişir (başlık ekranında hiçbir şey yapmaz). **Kontroller** sayfasından
+   oyun alan kamerasını kullanırken değişir (başlık ekranında, ara sahnelerde ve tam ekran menülerde hiçbir şey yapmaz). **Kontroller** sayfasından
    kapatılabilir (`free_camera=0`). Avrupa ve ABD sürümlerinde çalışır.
 
    Kontrolcü tuşları ayar penceresindeki **Kontroller** sayfasından değiştirilebilir
