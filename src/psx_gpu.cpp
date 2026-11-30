@@ -604,10 +604,13 @@ void PsxGpu::squash_flat_prims() {
             // A one-colour layer as wide as the screen (fade, darkening behind a menu) must keep
             // covering all of it. Menu bars that run past the side of the screen, or slide in from
             // it, belong to the layer like the rest (left out, they were stretched apart from their
-            // own bars); only pieces wider than the screen or leaving it at the top / bottom are
-            // no 2D layer pieces.
+            // own bars); only pieces wider than the screen, or polygons leaving it at the top /
+            // bottom, are no 2D layer pieces.
             if (!p.textured && x2 - x1 >= area_w * 0.8f) squash = false;
-            if (x2 - x1 > area_w || y1 < static_cast<float>(p.cy1) || y2 > static_cast<float>(p.cy2 + 1)) squash = false;
+            // Sprites running past the top or bottom still belong to it (the map screen's background
+            // is two sprites 240 high in a 224 high area, and the menu text baked into it was
+            // stretched apart from the same text drawn over it)
+            if (x2 - x1 > area_w || (!p.is_rect && (y1 < static_cast<float>(p.cy1) || y2 > static_cast<float>(p.cy2 + 1)))) squash = false;
         }
         if (!squash) {
             out.push_back(p);
@@ -643,6 +646,22 @@ void PsxGpu::squash_flat_prims() {
             out.push_back(p); // Texture wraps inside the sprite: keep it as it is
             out_offs.push_back(hr_batch_offs_[i]);
             continue;
+        }
+        // A background sprite as tall as the screen that reaches its side (menu and map screens)
+        // leaves the strip beside the narrowed 4:3 layer undrawn: it would keep whatever an earlier
+        // picture left there, so it is made black first
+        if (p.textured && static_cast<float>(p.rh) >= static_cast<float>(p.cy2 - p.cy1 + 1) * 0.8f) {
+            const auto side = [&](s32 from, s32 to) {
+                if (to < from) return;
+                HrPrim f = p;
+                f.textured = false; f.semi = false; f.repl = nullptr; f.flat = false;
+                f.cr = 0; f.cg = 0; f.cb = 0;
+                f.rx = from; f.rw = to - from + 1;
+                out.push_back(f);
+                out_offs.push_back(hr_batch_offs_[i]);
+            };
+            if (p.rx <= p.cx1) side(std::max(p.cx1, p.rx), std::min(clip_x1 - 1, p.rx + p.rw - 1));
+            if (p.rx + p.rw - 1 >= p.cx2) side(std::max(clip_x2 + 1, p.rx), std::min(p.cx2, p.rx + p.rw - 1));
         }
         HrPrim t = p;
         t.is_rect = false;
@@ -1257,6 +1276,7 @@ void prim_centre(const HrPrim& p, float& x, float& y) noexcept {
         y = (vpos_y(p.v[0]) + vpos_y(p.v[1]) + vpos_y(p.v[2])) / 3.0f;
     }
 }
+
 } // namespace
 
 void PsxGpu::picture_snapshot(bool restore) {
@@ -1361,7 +1381,16 @@ void PsxGpu::interp_on_swap() {
         // get the same in-between move: polygons sharing a corner (exactly, or one exact and one
         // rounded) stay joined, or a crack opens between them (a matched floor tile moving halfway
         // next to an unmatched one staying put)
-        struct Group { float x, y; u32 kind; float dx = 0.0f, dy = 0.0f; u32 n = 0; };
+        // x, y: first corner (for joining); mx, my / members: mean of all its corners, where they all
+        // go in the in-between picture (one exact and one rounded copy of a corner would otherwise
+        // stay apart and open a crack); dx, dy / n: summed halfway moves of matched polygons;
+        // fdx, fdy / fn: moves of the unmatched polygons around it (filled later)
+        struct Group {
+            float x, y; u32 kind;
+            float dx = 0.0f, dy = 0.0f; u32 n = 0;
+            float mx = 0.0f, my = 0.0f; u32 members = 0;
+            float fdx = 0.0f, fdy = 0.0f; u32 fn = 0;
+        };
         std::vector<Group> groups;
         std::unordered_map<u64, std::vector<u32>> group_cells; // 1-px cell -> groups whose corner is in it
         std::vector<u32> corner_group;                         // Per corner of every polygon, in op order
@@ -1395,6 +1424,9 @@ void PsxGpu::interp_on_swap() {
                         groups.push_back(Group{x, y, kind});
                         group_cells[cell_key(cx, cy)].push_back(g);
                     }
+                    groups[g].mx += x;
+                    groups[g].my += y;
+                    ++groups[g].members;
                     corner_group.push_back(g);
                 }
             }
@@ -1443,7 +1475,10 @@ void PsxGpu::interp_on_swap() {
                 if (!best) continue;
                 best->used = true;
                 ++matched;
-                if (q.is_rect) continue; // Sprites (text, gauges) stay where they are
+                // Sprites (text, gauges) stay where they are, and so do 2D polygons (menu bars, the
+                // map): moving them halfway while the sprites drawn with them stay put opened black
+                // gaps (a menu sliding in left its dark shadow sprites behind its moving bars)
+                if (q.is_rect || (q.flat && pgxp_)) continue;
                 const HrPrim& a = *best->p;
                 const float dx = static_cast<float>(qox - best->ox), dy = static_cast<float>(qoy - best->oy); // Into this frame's coordinates
                 float ax[3], ay[3], mdx[3], mdy[3], maxd = 0.0f;
@@ -1478,34 +1513,52 @@ void PsxGpu::interp_on_swap() {
                 }
             }
         }
-        // Place every polygon corner: the shared move of its group; corners nobody moved follow
-        // the other corners of their polygon; a polygon with no moved corner stays where it is
+        // Corners nobody moved take the mean move of the moved corners of the polygons around them
+        // (every polygon sharing such a corner then puts it at the same place)
+        corner_pos = 0;
+        for (std::size_t o = 0; o < mid.size(); ++o) {
+            const HrOp& op = mid[o];
+            for (std::size_t i = 0; i < op.prims.size() && !op.fill; ++i) {
+                if (op.prims[i].is_rect) continue;
+                float sx = 0.0f, sy = 0.0f;
+                u32 found = 0;
+                for (int v = 0; v < 3; ++v) {
+                    const Group& g = groups[corner_group[corner_pos + static_cast<u32>(v)]];
+                    if (g.n == 0) continue;
+                    sx += g.dx / static_cast<float>(g.n);
+                    sy += g.dy / static_cast<float>(g.n);
+                    ++found;
+                }
+                if (found != 0 && found != 3) {
+                    for (int v = 0; v < 3; ++v) {
+                        Group& g = groups[corner_group[corner_pos + static_cast<u32>(v)]];
+                        if (g.n != 0) continue;
+                        g.fdx += sx / static_cast<float>(found);
+                        g.fdy += sy / static_cast<float>(found);
+                        ++g.fn;
+                    }
+                }
+                corner_pos += 3u;
+            }
+        }
+        // Place every corner of a group with a move at the group's mean position plus that move; a
+        // polygon with no such corner stays where it is
         corner_pos = 0;
         for (std::size_t o = 0; o < mid.size(); ++o) {
             HrOp& op = mid[o];
             for (std::size_t i = 0; i < op.prims.size() && !op.fill; ++i) {
                 HrPrim& q = op.prims[i];
                 if (q.is_rect) continue;
-                float dx[3], dy[3], sx = 0.0f, sy = 0.0f;
-                bool has[3];
-                u32 found = 0;
+                const s32 ox = rec_cur_.offs[o][i][0], oy = rec_cur_.offs[o][i][1];
                 for (int v = 0; v < 3; ++v) {
                     const Group& g = groups[corner_group[corner_pos + static_cast<u32>(v)]];
-                    has[v] = g.n != 0;
-                    if (has[v]) {
-                        dx[v] = g.dx / static_cast<float>(g.n);
-                        dy[v] = g.dy / static_cast<float>(g.n);
-                        sx += dx[v];
-                        sy += dy[v];
-                        ++found;
-                    }
-                }
-                corner_pos += 3u;
-                if (found == 0) continue;
-                for (int v = 0; v < 3; ++v) {
-                    if (!has[v]) { dx[v] = sx / static_cast<float>(found); dy[v] = sy / static_cast<float>(found); }
+                    float dx, dy;
+                    if (g.n != 0)       { dx = g.dx / static_cast<float>(g.n);  dy = g.dy / static_cast<float>(g.n); }
+                    else if (g.fn != 0) { dx = g.fdx / static_cast<float>(g.fn); dy = g.fdy / static_cast<float>(g.fn); }
+                    else continue;
                     GpuVertex& b = q.v[v];
-                    const float mx = vpos_x(b) + dx[v], my = vpos_y(b) + dy[v];
+                    const float mx = g.mx / static_cast<float>(g.members) - static_cast<float>(ox) + dx;
+                    const float my = g.my / static_cast<float>(g.members) - static_cast<float>(oy) + dy;
                     if (!b.exact) b.fz = 0.0f;
                     b.exact = true;
                     b.fx = mx;
@@ -1513,6 +1566,7 @@ void PsxGpu::interp_on_swap() {
                     b.x = static_cast<s32>(std::floor(mx));
                     b.y = static_cast<s32>(std::floor(my));
                 }
+                corner_pos += 3u;
             }
         }
         // Too little found again: a scene change, shown as it is
