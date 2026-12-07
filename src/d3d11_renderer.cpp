@@ -1,5 +1,6 @@
 #include "vsport/d3d11_renderer.hpp"
 #include "vsport/i18n.hpp"
+#include "vsport/texture_replace.hpp" // save_png
 #include "vsport/d3d11_hr_backend.hpp"
 
 #ifdef _WIN32
@@ -250,6 +251,7 @@ struct D3D11Renderer::Impl {
         std::wstring text;
         u32 w = 0, h = 0, for_h = 0; // Texture size; backbuffer height it was made for
         int font_div = 30;           // Font height = backbuffer height / font_div
+        bool left_lines = false;     // Several lines aligned left (the in-game menu)
         std::vector<u32> image;      // Optional picture above the text (0xFFRRGGBB)
         u32 img_w = 0, img_h = 0;
         void set(const std::wstring& t) {
@@ -257,7 +259,7 @@ struct D3D11Renderer::Impl {
             text = t; image.clear(); img_w = img_h = 0; srv.Reset(); tex.Reset();
         }
     };
-    TextBox notice, stats;
+    TextBox notice, stats, menu;
 
     // Renders a text box with GDI (grey-scale antialiasing) into a premultiplied-alpha texture
     bool build_text(TextBox& box, u32 screen_h) {
@@ -275,7 +277,31 @@ struct D3D11Renderer::Impl {
         RECT tr{0, 0, 0, 0};
         // Lines split at '\n' (an achievement and what it was for), centred
         const UINT fmt = overlay_text.find(L'\n') != std::wstring::npos ? (DT_NOPREFIX | DT_CENTER) : (DT_NOPREFIX | DT_SINGLELINE);
-        DrawTextW(dc, overlay_text.c_str(), -1, &tr, DT_CALCRECT | fmt);
+        // Menu: lines aligned left, "label\tvalue" in two columns (the values start past the longest label)
+        struct MenuLine { std::wstring label, value; };
+        std::vector<MenuLine> menu_lines;
+        int value_col = 0, line_h = 0;
+        if (box.left_lines) {
+            TEXTMETRICW tm{};
+            GetTextMetricsW(dc, &tm);
+            line_h = tm.tmHeight;
+            std::size_t p = 0;
+            while (p <= overlay_text.size()) {
+                const std::size_t e = overlay_text.find(L'\n', p);
+                const std::wstring ln = overlay_text.substr(p, e == std::wstring::npos ? std::wstring::npos : e - p);
+                const std::size_t tab = ln.find(L'\t');
+                menu_lines.push_back(tab == std::wstring::npos ? MenuLine{ln, L""} : MenuLine{ln.substr(0, tab), ln.substr(tab + 1)});
+                if (e == std::wstring::npos) break;
+                p = e + 1;
+            }
+            while (!menu_lines.empty() && menu_lines.back().label.empty() && menu_lines.back().value.empty()) menu_lines.pop_back();
+            const auto width = [&](const std::wstring& s) { SIZE sz{}; GetTextExtentPoint32W(dc, s.c_str(), static_cast<int>(s.size()), &sz); return static_cast<int>(sz.cx); };
+            for (const MenuLine& m : menu_lines) if (!m.value.empty()) value_col = std::max(value_col, width(m.label) + font_px);
+            for (const MenuLine& m : menu_lines) tr.right = std::max(tr.right, static_cast<LONG>(m.value.empty() ? width(m.label) : value_col + width(m.value)));
+            tr.bottom = static_cast<LONG>(line_h * static_cast<int>(menu_lines.size()));
+        } else {
+            DrawTextW(dc, overlay_text.c_str(), -1, &tr, DT_CALCRECT | fmt);
+        }
         // Optional picture above the text (save state slot), scaled to about a quarter of the screen height
         const bool has_img = !box.image.empty() && box.img_w > 0 && box.img_h > 0;
         const int ih = has_img ? std::max(static_cast<int>(box.img_h), static_cast<int>(screen_h) / 4) : 0;
@@ -297,13 +323,23 @@ struct D3D11Renderer::Impl {
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, RGB(255, 255, 255));
             RECT dr{pad, pad + top, w - pad, h - pad};
-            DrawTextW(dc, overlay_text.c_str(), -1, &dr, has_img ? (fmt | DT_CENTER) : fmt);
+            if (box.left_lines) {
+                for (std::size_t i = 0; i < menu_lines.size(); ++i) {
+                    const int y = pad + top + static_cast<int>(i) * line_h;
+                    TextOutW(dc, pad, y, menu_lines[i].label.c_str(), static_cast<int>(menu_lines[i].label.size()));
+                    if (!menu_lines[i].value.empty()) TextOutW(dc, pad + value_col, y, menu_lines[i].value.c_str(), static_cast<int>(menu_lines[i].value.size()));
+                }
+            } else {
+                DrawTextW(dc, overlay_text.c_str(), -1, &dr, has_img ? (fmt | DT_CENTER) : fmt);
+            }
             GdiFlush();
-            // White text over a dark, partly transparent box (premultiplied: rgb = coverage)
+            // White text over a dark, partly transparent box (premultiplied: rgb = coverage); the
+            // menu box is darker, so the game behind it does not get in the way
+            const u32 back = box.left_lines ? 220u : 170u;
             auto* px = static_cast<u32*>(bits);
             for (int i = 0; i < w * h; ++i) {
                 const u32 cov = px[i] & 0xFFu;
-                const u32 a = cov + ((255u - cov) * 170u) / 255u;
+                const u32 a = cov + ((255u - cov) * back) / 255u;
                 px[i] = cov | (cov << 8) | (cov << 16) | (a << 24);
             }
             if (has_img) {
@@ -560,6 +596,14 @@ void D3D11Renderer::set_overlay_picture(const std::wstring& text, const std::vec
 #endif
 }
 
+void D3D11Renderer::set_menu_text(const std::wstring& text) {
+#ifdef _WIN32
+    if (impl_) { impl_->menu.font_div = 34; impl_->menu.left_lines = true; impl_->menu.set(text); }
+#else
+    (void)text;
+#endif
+}
+
 void D3D11Renderer::set_stats_text(const std::wstring& text) {
 #ifdef _WIN32
     if (impl_) { impl_->stats.font_div = 45; impl_->stats.set(text); }
@@ -585,7 +629,7 @@ void D3D11Renderer::shutdown() {
     // Everything made on this device goes with it (a new one is made after a lost device)
     impl_->ps_overlay.Reset();
     impl_->blend_premul.Reset();
-    for (Impl::TextBox* b : {&impl_->notice, &impl_->stats}) { b->srv.Reset(); b->tex.Reset(); }
+    for (Impl::TextBox* b : {&impl_->notice, &impl_->stats, &impl_->menu}) { b->srv.Reset(); b->tex.Reset(); }
     impl_->swapchain.Reset();
     impl_->context.Reset();
     impl_->device.Reset();
@@ -754,15 +798,53 @@ void D3D11Renderer::present_vram(const PsxGpu& gpu, bool full_vram, float aspect
 
     impl_->context->Draw(3, 0);
 
+    if (!shot_path_.empty()) {
+        // Screenshot (F12): the picture as shown, before the notice / menu / speed boxes, as PNG
+        ComPtr<ID3D11Texture2D> backbuf, staging;
+        bool ok = false;
+        if (SUCCEEDED(impl_->swapchain->GetBuffer(0, IID_PPV_ARGS(&backbuf)))) {
+            D3D11_TEXTURE2D_DESC td{};
+            backbuf->GetDesc(&td);
+            td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ; td.MiscFlags = 0;
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if (SUCCEEDED(impl_->device->CreateTexture2D(&td, nullptr, &staging))) {
+                impl_->context->CopyResource(staging.Get(), backbuf.Get());
+                if (SUCCEEDED(impl_->context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) {
+                    TexImage img;
+                    img.w = td.Width;
+                    img.h = td.Height;
+                    img.rgba.resize(static_cast<std::size_t>(td.Width) * td.Height);
+                    for (u32 y = 0; y < td.Height; ++y) {
+                        const u8* src = static_cast<const u8*>(m.pData) + static_cast<std::size_t>(y) * m.RowPitch;
+                        for (u32 x = 0; x < td.Width; ++x) {
+                            img.rgba[static_cast<std::size_t>(y) * td.Width + x] =
+                                src[x * 4 + 2] | (static_cast<u32>(src[x * 4 + 1]) << 8) | (static_cast<u32>(src[x * 4]) << 16) | 0xFF000000u;
+                        }
+                    }
+                    impl_->context->Unmap(staging.Get(), 0);
+                    std::error_code ec;
+                    std::filesystem::create_directories(shot_path_.parent_path(), ec);
+                    ok = save_png(shot_path_, img);
+                }
+            }
+        }
+        shot_ok_ = ok;
+        shot_path_.clear();
+    }
+
     // Text boxes: notices at the bottom centre of the window (the game's gauges sit in the
     // corners), the speed line in the top right corner
-    const auto draw_text = [&](Impl::TextBox& box, bool centred_bottom) {
+    const auto draw_text = [&](Impl::TextBox& box, int where) { // 0 = bottom centre, 1 = top right, 2 = centre
+        const bool centred_bottom = where == 0;
         if (box.text.empty() || !impl_->ps_overlay || !impl_->blend_premul) return;
         if (!box.srv || box.for_h != impl_->backbuf_h) impl_->build_text(box, impl_->backbuf_h);
         if (!box.srv) return;
         const float margin = std::floor(static_cast<float>(impl_->backbuf_h) * 0.03f);
         D3D11_VIEWPORT ov{};
-        if (centred_bottom) {
+        if (where == 2) {
+            ov.TopLeftX = std::floor((static_cast<float>(impl_->backbuf_w) - static_cast<float>(box.w)) * 0.5f);
+            ov.TopLeftY = std::floor((static_cast<float>(impl_->backbuf_h) - static_cast<float>(box.h)) * 0.5f);
+        } else if (centred_bottom) {
             ov.TopLeftX = std::floor((static_cast<float>(impl_->backbuf_w) - static_cast<float>(box.w)) * 0.5f);
             ov.TopLeftY = static_cast<float>(impl_->backbuf_h) - margin * 2.0f - static_cast<float>(box.h);
         } else {
@@ -784,8 +866,9 @@ void D3D11Renderer::present_vram(const PsxGpu& gpu, bool full_vram, float aspect
         ID3D11ShaderResourceView* null_ov = nullptr;
         impl_->context->PSSetShaderResources(3, 1, &null_ov);
     };
-    draw_text(impl_->notice, true);
-    draw_text(impl_->stats, false);
+    draw_text(impl_->notice, 0);
+    draw_text(impl_->stats, 1);
+    draw_text(impl_->menu, 2);
 
     ID3D11ShaderResourceView* null_srvs[3] = {nullptr, nullptr, nullptr};
     impl_->context->PSSetShaderResources(0, 3, null_srvs);

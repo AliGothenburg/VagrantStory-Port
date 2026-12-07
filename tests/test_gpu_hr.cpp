@@ -16,6 +16,7 @@
 #include <functional>
 #include <iostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace vsport;
@@ -372,9 +373,10 @@ int main() {
     }
 
     // Frame interpolation: a triangle drawn at x = 40 in one frame and at x = 80 in the
-    // next (double buffered, the second buffer 320 pixels to the right) must appear at x = 60 in
-    // the in-between picture, shown for one vblank before the new frame
-    {
+    // next (double buffered, the second buffer 320 pixels to the right) must appear where it was
+    // one vblank before the new frame in the in-between picture, shown for one vblank before it:
+    // x = 60 after 2 vblanks (halfway), 67 after 3, 70 after 4 (slowdowns, intro text)
+    for (const auto [interval, expected] : {std::pair<int, int>{2, 60}, {3, 67}, {4, 70}}) {
         PsxGpu g;
         g.set_internal_scale(S);
         std::string err;
@@ -402,10 +404,10 @@ int main() {
                 g.write_gp1(0x05000000u | static_cast<u32>(buf_x));                       // Show this buffer
             };
             frame(0, 40);
-            g.on_vblank(); g.on_vblank();
+            for (int k = 0; k < interval; ++k) g.on_vblank();
             frame(320, 80); // The game draws in the other buffer
             const bool shown = g.showing_interpolated();
-            CHECK(shown, "interpolation: no in-between picture after a 2-vblank frame");
+            CHECK(shown, "interpolation: no in-between picture after a " << interval << "-vblank frame");
             const std::vector<u32>* alt = g.hr_backend() ? g.hr_backend()->alt_picture() : nullptr;
             CHECK(alt != nullptr, "interpolation: no alternate picture");
             if (alt) {
@@ -415,8 +417,9 @@ int main() {
                 for (u32 x = 320 * S; x < 640 * S && left < 0; ++x) {
                     if (((*alt)[static_cast<std::size_t>(60 * S) * w + x] & 0xFFFFFFu) != 0) left = static_cast<s32>(x / S) - 320;
                 }
-                std::printf("  %-34s triangle at x %d (expected 60)\n", "interpolated (between frames)", left);
-                CHECK(left >= 59 && left <= 61, "interpolation: triangle at x " << left << ", expected 60");
+                std::printf("  interpolated (%d vblanks)%*s triangle at x %d (expected %d)\n", interval, 10, "", left, expected);
+                CHECK(left >= expected - 1 && left <= expected + 1,
+                      "interpolation (" << interval << " vblanks): triangle at x " << left << ", expected " << expected);
             }
             g.on_vblank();
             CHECK(g.showing_interpolated(), "interpolation: in-between picture must stay for the next presented vblank");

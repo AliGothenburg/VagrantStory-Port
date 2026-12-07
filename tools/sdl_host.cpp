@@ -6,6 +6,7 @@
 #include "vsport/cheats.hpp"
 #include "vsport/free_camera.hpp"
 #include "vsport/i18n.hpp"
+#include "vsport/instant_text.hpp"
 #include "vsport/pad_mapping.hpp"
 #include "vsport/psx_exe.hpp"
 #include "vsport/runtime.hpp"
@@ -50,7 +51,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const char* VERSION = "0.4.1";
+constexpr const char* VERSION = "0.4.2";
 
 // ---------------------------------------------------------------------------------------------
 // Log: VagrantStory.log in the data folder, plus SDL_Log (console / Android logcat)
@@ -1236,6 +1237,7 @@ App::GameEnd App::run_game() {
     rt.gpu().set_rim_light(static_cast<PsxGpu::RimLight>(std::clamp(settings.rim_light, 0, 2)));
 
     FreeCamera free_cam; // Right stick turns / tilts the field camera
+    InstantText instant_text; // Dialogue text at once (setting)
     CheatList cheats;
     if (settings.cheats) {
         std::ifstream in(launcher::cheats_path(), std::ios::binary);
@@ -1406,6 +1408,8 @@ App::GameEnd App::run_game() {
                           rt.gpu().set_internal_scale(static_cast<u32>(scale_choice));
                           rt.pgxp().set_enabled(settings.pgxp > 0 && scale_choice > 1);
                       }});
+        it.push_back({txt("Dialogue text", "Diyalog yazisi"), [&] { return std::string(settings.instant_text ? txt("At once", "Bir anda") : txt("Letter by letter", "Harf harf")); },
+                      [&](int) { settings.instant_text = !settings.instant_text; }});
         it.push_back({"PAL 60 Hz", [&] { return std::string(settings.pal60 ? txt("On", "Acik") : txt("Off", "Kapali")); }, [&](int) {
                           settings.pal60 = !settings.pal60;
                           rt.set_pal60(settings.pal60);
@@ -1601,6 +1605,7 @@ App::GameEnd App::run_game() {
             cheats.apply(rt);
             if (settings.free_camera) free_cam.apply(rt, cam_x, cam_y, rt.video_60hz() ? 60u : 50u);
             if (settings.rumble && !hidden) gamepads.rumble(rt.pad_motor_small(), rt.pad_motor_large(), settings.rumble_strength);
+            instant_text.update(rt, settings.instant_text);
             if (runahead == 0) audio.pump(rt.spu());
             achievements.do_frame();
             if (runahead > 0) return;

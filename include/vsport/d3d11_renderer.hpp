@@ -3,6 +3,7 @@
 #include "vsport/psx_gpu.hpp"
 #include "vsport/types.hpp"
 
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -58,10 +59,16 @@ public:
     [[nodiscard]] void* device_handle() const noexcept;
     // Diagnostics: the next present_vram() saves the finished window picture to a PPM file
     void request_backbuffer_dump(const std::string& path) { dump_path_ = path; }
+    // Screenshot: the next present_vram() saves the picture (without the text boxes) as PNG;
+    // screenshot_ok() tells afterwards whether it was written
+    void request_screenshot(const std::filesystem::path& path) { shot_path_ = path; shot_ok_ = false; }
+    [[nodiscard]] bool screenshot_ok() const noexcept { return shot_ok_; }
     // Short message drawn over the picture at the bottom centre (also in fullscreen); empty = none
     void set_overlay_text(const std::wstring& text);
     // The same with a picture above the text (0xFFRRGGBB pixels, w x h); set_overlay_text drops it
     void set_overlay_picture(const std::wstring& text, const std::vector<u32>& pixels, u32 w, u32 h);
+    // In-game menu: lines aligned left in a dark box in the middle (empty = hidden)
+    void set_menu_text(const std::wstring& text);
     // Small speed line in the top right corner (empty = hidden)
     void set_stats_text(const std::wstring& text);
     // Colour blindness filter over the whole picture (vsport/color_filter.hpp; 0 = off)
@@ -75,6 +82,8 @@ private:
     bool integer_scaling_          = false;
     u32 color_filter_              = 0;
     bool device_lost_              = false;
+    std::filesystem::path shot_path_;
+    bool shot_ok_                  = false;
     std::string lost_reason_;
 #ifdef _WIN32
     void present_frame(bool vsync);

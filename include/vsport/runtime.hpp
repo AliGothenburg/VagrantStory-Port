@@ -87,6 +87,7 @@ public:
     void set_pal60(bool on) noexcept { pal60_ = on; }
     // The rate vblanks really come at (what the host paces presentation to)
     [[nodiscard]] bool video_60hz() const noexcept { return !gpu_.is_pal() || pal60_; }
+    [[nodiscard]] bool pal60() const noexcept { return pal60_; }
     void set_cpu_overclock(u32 percent) noexcept { cpu_overclock_percent_ = percent < 100u ? 100u : (percent > 400u ? 400u : percent); }
     // Controller type: DualShock (config commands, vibration motors, analog mode) or plain digital pad
     void set_pad_dualshock(bool on) noexcept { pad_dualshock_ = on; }
@@ -137,6 +138,13 @@ public:
     void register_func(u32 kseg0_addr, u32 byte_len, u64 fnv1a_hash, RecompFunc fn);
     [[nodiscard]] bool has_recompiled_func(u32 vaddr) const noexcept;
     void call_function(CpuContext& ctx, u32 target_pc);
+    // Host hook run when the function at kseg0_addr is entered by a call (interpreted or AOT
+    // code), before its first instruction; the hook sees the arguments in ctx. 0 / empty = none.
+    // The host checks itself that the code there is the function it means (overlays change).
+    void set_entry_hook(u32 kseg0_addr, std::function<void(CpuContext&)> fn) {
+        entry_hook_addr_ = fn ? kseg0_addr : 0u;
+        entry_hook_      = std::move(fn);
+    }
 
     // Executes a single MIPS instruction in interpreter mode
     void step_interpreter(CpuContext& ctx);
@@ -321,6 +329,11 @@ private:
     std::unordered_map<u32, std::vector<AotEntry>> aot_funcs_;
     u64 aot_dispatches_      = 0;
     u32 pending_aot_call_pc_ = 0;
+    u32 entry_hook_addr_ = 0;
+    std::function<void(CpuContext&)> entry_hook_;
+    void run_entry_hook(CpuContext& ctx, u32 canonical) {
+        if (canonical == entry_hook_addr_ && entry_hook_addr_ != 0) entry_hook_(ctx);
+    }
     u32 saved_aot_pc_        = 0;
     std::set<u32> discovered_calls_;
 };

@@ -94,7 +94,10 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
     (25 fps). Açıkken her yeni karenin öncesinde, her poligonu önceki ve yeni karedeki yerinin tam
     ortasında çizen bir ara kare gösterilir; görüntü 50 fps akar. Oyunun kendisi değişmez (oyun
     mantığı 25 fps çalışmaya devam eder). Bunun bedeli, yeni karenin 1 vblank (20 ms) geç
-    görünmesidir. Sahne değişimlerinde, oyunun yavaşladığı anlarda, videolarda ve iki kare
+    görünmesidir. Oyun yavaşlayınca (3 vblank'te bir yeni kare) ya da bir kareyi 4 vblank gösterince
+    (açılış yazıları) ara kare, nesnelerin yeni kareden bir vblank önceki yerini gösterir; böylece her
+    kare yine tam 1 vblank geç gelir ve hareket temposunu korur. Sahne değişimlerinde, oyunun daha da
+    yavaşladığı anlarda, videolarda ve iki kare
     arasında bulunamayan ya da çok uzağa sıçrayan poligonlarda ara kare yapılmaz; o poligonlar
     yeni karedeki yerinde çizilir. Yeni karede birbirine değen köşeler ara karede de birleşik
     kalır, poligonlar arasında çatlak açılmaz. 2D katman (yazılar, göstergeler, menüler, küçük
@@ -144,6 +147,11 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
   - **Bildirimler:** anlık kayıt, geri sarma ve başarım bildirimleri pencere başlığının yanı sıra
     görüntünün alt ortasında yarı saydam bir kutuda gösterilir; tam ekranda da görünür.
   - **Videoları geçme:** oyun açılış videosunu START ile kendisi geçirir; diğer sahnelerde **Tab** hızlı ileri sarar.
+  - **Diyalog yazısını bir anda göster (Kontroller sayfası):** oyun konuşma baloncuklarını ve mesaj
+    pencerelerini harf harf (oyun karesi başına bir harf) yazar; açıkken yazı bir anda tamamlanır,
+    oyun yine düğmeye basılmasını bekler. Oyunun pencere çizim fonksiyonuna girişte, yazısı henüz
+    çıkmakta olan pencerenin harf sayacı yazının sonunun ötesine çekilir; fonksiyon kodu ilk
+    komutlarından tanınır (başka motor yüklüyken hiçbir şey yapılmaz). Komut satırı: `--instant-text`.
   - **Kenar yumuşatma (süper örnekleme):** iç çözünürlük pencereden büyükse görüntü, her ekran pikseli
     kapladığı piksellerin ortalaması alınarak küçültülür; poligon kenarlarındaki tırtıklar yumuşar.
     Bunun için iç çözünürlük 7× ve 8× seçenekleri eklendi (1080p ekranda önerilir; yalnızca ekran
@@ -165,7 +173,10 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
   sorun olursa nerede durduğunu gösterir). Kapanış 8 saniyede bitmezse oyun kendini sonlandırır;
   arka planda penceresiz bir süreç kalmaz.
 - Oyun içinde **F11** / **Alt+Enter** tam ekran, **F4** filtre, **F3** görüntü oranı (sırayla),
-  **Shift+F3** 3D genişletme, **M** ses, **F9** sağ üst köşede hız satırı (ekrana gelen kare/s,
+  **Shift+F3** 3D genişletme, **M** ses, **F1** (kolda **L3 + R3**) oyun içi menü (açıkken oyun
+  bekler: anlık kayıt / yükleme, yuva, görüntü oranı, 3D genişletme, görüntü filtresi, iç
+  çözünürlük, ara kare, renk filtresi, diyalog yazısı, PAL 60 Hz, ses düzeyi, hız satırı, ekran görüntüsü için HUD'u gizleme, çıkış;
+  değişiklikler anında uygulanır ve saklanır), **F12** ekran görüntüsü: bildirimler olmadan, PNG olarak exe'nin yanındaki `screenshots` klasörüne, **F9** sağ üst köşede hız satırı (ekrana gelen kare/s,
   oyunun kendi kare hızı, emülasyon hızı); bu değişiklikler de kaydedilir. **Esc** çıkış (onay
   sorulur). Başarım bildirimlerinde ikinci satırda başarımın neyle açıldığı yazar; sayaçlı
   başarımların ilerlemesi ("5/10" gibi) kısa süre gösterilir.
@@ -374,4 +385,4 @@ ABD sürümünde (SLUS-01040) bu koruma yoktur.
    Kontrolcü tuşları ayar penceresindeki **Kontroller** sayfasından değiştirilebilir
    (`VagrantStory.ini` içinde `pad_cross=circle` gibi satırlar olarak saklanır).
 
-   *Pencere Kısayolları:* `F11` / `Alt+Enter` Tam ekran | `Tab` (basılı tut) Hızlı ileri | `F2` Tam 1024×512 VRAM | `F3` Görüntü oranı (4:3 → 10:7 → 3:2 → 16:10 → 16:9 → 21:9 → 32:9 → doldur) | `Shift+F3` 3D genişletme (GTE) | `F4` HLSL Shader Kipi (Keskin / Bilinear / Trinitron CRT) | `M` Ses Aç/Kapat | `F9` Hız satırı | `F12` PPM Kaydet | `ESC` Çıkış
+   *Pencere Kısayolları:* `F11` / `Alt+Enter` Tam ekran | `Tab` (basılı tut) Hızlı ileri | `F2` Tam 1024×512 VRAM | `F3` Görüntü oranı (4:3 → 10:7 → 3:2 → 16:10 → 16:9 → 21:9 → 32:9 → doldur) | `Shift+F3` 3D genişletme (GTE) | `F4` HLSL Shader Kipi (Keskin / Bilinear / Trinitron CRT) | `F1` Oyun içi menü | `M` Ses Aç/Kapat | `F9` Hız satırı | `F12` Ekran görüntüsü (PNG) | `Shift+F12` VRAM kaydet (PPM) | `ESC` Çıkış

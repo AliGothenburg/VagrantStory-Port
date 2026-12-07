@@ -1218,6 +1218,7 @@ void PsxRuntime::check_and_enter_interrupt(CpuContext& ctx) {
         while (in_interrupt_ && !ctx.halted && irq_guard++ < 2'000'000u) {
             if (pending_aot_call_pc_ != 0 && ctx.next_pc == ctx.pc + 4u && to_kseg0(ctx.pc) == pending_aot_call_pc_) {
                 pending_aot_call_pc_ = 0;
+                run_entry_hook(ctx, to_kseg0(ctx.pc));
                 if (RecompFunc aot = find_aot_func(to_kseg0(ctx.pc))) {
                     ++aot_dispatches_;
                     aot(ctx, *this);
@@ -2081,6 +2082,7 @@ void PsxRuntime::call_function(CpuContext& ctx, u32 target_pc) {
 
     const u32 canonical = to_kseg0(target_pc);
     discovered_calls_.insert(canonical);
+    run_entry_hook(ctx, canonical);
 
     if (RecompFunc aot = find_aot_func(canonical)) {
         ++aot_dispatches_;
@@ -2108,6 +2110,7 @@ void PsxRuntime::call_function(CpuContext& ctx, u32 target_pc) {
                     }
                     if (pending_aot_call_pc_ != 0 && ctx.next_pc == ctx.pc + 4u && to_kseg0(ctx.pc) == pending_aot_call_pc_) {
                         pending_aot_call_pc_ = 0;
+                        run_entry_hook(ctx, to_kseg0(ctx.pc));
                         if (RecompFunc inner = find_aot_func(to_kseg0(ctx.pc))) {
                             ++aot_dispatches_;
                             inner(ctx, *this);
@@ -2138,6 +2141,7 @@ void PsxRuntime::call_function(CpuContext& ctx, u32 target_pc) {
         }
         if (pending_aot_call_pc_ != 0 && ctx.next_pc == ctx.pc + 4u && to_kseg0(ctx.pc) == pending_aot_call_pc_) {
             pending_aot_call_pc_ = 0;
+            run_entry_hook(ctx, to_kseg0(ctx.pc));
             if (RecompFunc aot = find_aot_func(to_kseg0(ctx.pc))) {
                 ++aot_dispatches_;
                 aot(ctx, *this);
@@ -2347,6 +2351,7 @@ u64 PsxRuntime::run(CpuContext& ctx, u64 max_steps) {
         }
         if (pending_aot_call_pc_ != 0 && ctx.next_pc == ctx.pc + 4u && to_kseg0(ctx.pc) == pending_aot_call_pc_) {
             pending_aot_call_pc_ = 0;
+            run_entry_hook(ctx, to_kseg0(ctx.pc));
             if (RecompFunc aot = find_aot_func(to_kseg0(ctx.pc))) {
                 ++aot_dispatches_;
                 aot(ctx, *this);

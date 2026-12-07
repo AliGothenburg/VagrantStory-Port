@@ -89,6 +89,11 @@ public:
     // 2D layer keeps its 4:3 layout in the middle). k = 1: off. Needs set_pgxp.
     void set_hud_squash(float k) noexcept { hud_squash_ = k; }
     [[nodiscard]] float hud_squash() const noexcept { return hud_squash_; }
+    // Screenshots: the 2D layer (HUD, text, menus) is left out of the upscaled picture (internal
+    // resolution 2x and up with vertex precision on, where 2D pieces are told apart); the game's
+    // own VRAM is not touched
+    void set_hide_2d(bool on) noexcept { hide_2d_ = on; }
+    [[nodiscard]] bool hide_2d() const noexcept { return hide_2d_; }
     // Perspective-correct texture mapping in the upscaled picture (needs exact vertices with depth)
     void set_perspective_textures(bool on) noexcept { persp_tex_ = on; }
     [[nodiscard]] RimLight rim_light() const noexcept { return rim_mode_; }
@@ -186,6 +191,7 @@ private:
     bool persp_tex_ = false;
     bool hr_rim_ = false; // The polygon being drawn is a rim-light copy (soft / sharp mode)
     float hud_squash_ = 1.0f;
+    bool hide_2d_ = false;
     [[nodiscard]] bool hud_squash_on() const noexcept { return hud_squash_ < 0.999f && pgxp_ && pgxp_->enabled() && hr_scale_ > 1u; }
     void squash_flat_prims(); // Applies hud_squash_ to the queued batch (flush_hr)
     // Makes the upscaled picture black beside where the narrowed 2D layer of this area goes

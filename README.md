@@ -100,8 +100,11 @@ that file to play (no console window opens):
     vblanks (25 fps). When on, before each new frame an in-between frame is shown that draws every
     polygon exactly halfway between its place in the previous and the new frame, so the picture
     runs at 50 fps. The game itself does not change (its logic keeps running at 25 fps). The cost
-    is that the new frame appears 1 vblank (20 ms) later. No in-between frame is made at scene
-    changes, when the game slows down, in videos, or for polygons that cannot be found in both
+    is that the new frame appears 1 vblank (20 ms) later. When the game slows down (a new frame
+    every 3 vblanks) or shows a frame for 4 (intro text), the in-between frame shows where things
+    were one vblank before the new frame, so every frame still comes exactly 1 vblank later and
+    the motion keeps its pace. No in-between frame is made at scene changes, when the game slows
+    down further, in videos, or for polygons that cannot be found in both
     frames or jump too far; those polygons are drawn at their new place. Corners that touch in the
     new frame stay joined in the in-between frame, so no cracks open between polygons. The 2D layer
     (text, gauges, menus, the small map) stays in place. Only works with the graphics card renderer
@@ -156,6 +159,12 @@ that file to play (no console window opens):
     bottom centre of the picture as well as in the window title; they also show in fullscreen.
   - **Skipping videos:** the game skips the intro video with START by itself; in other scenes hold
     **Tab** to fast-forward.
+  - **Show dialogue text at once (Controls page):** the game writes speech bubbles and message
+    windows letter by letter (one letter per game frame); when on, the text is there at once and
+    the game still waits for the button press. As the game's window draw function is entered, the
+    letter count of a window whose text is still appearing is raised past the end of the text; the
+    function is recognised by its first instructions (nothing is done while another engine is
+    loaded). Command line: `--instant-text`.
   - **Anti-aliasing (supersampling):** when the internal resolution is larger than the window, the
     picture is scaled down by averaging the pixels each screen pixel covers; jagged polygon edges
     become smooth. The 7× and 8× internal resolutions exist for this (recommended on a 1080p screen;
@@ -177,7 +186,10 @@ that file to play (no console window opens):
   something goes wrong it shows where it stopped). If shutdown does not finish in 8 seconds the game
   ends itself, so no windowless process is left in the background.
 - In game: **F11** / **Alt+Enter** fullscreen, **F4** filter, **F3** aspect ratio (in turn),
-  **Shift+F3** 3D widening, **M** sound, **F9** speed line in the top right corner (pictures on screen
+  **Shift+F3** 3D widening, **M** sound, **F1** (or **L3 + R3** on a controller) the in-game menu
+  (the game waits while it is open: save / load state, slot, aspect ratio, 3D widening, picture
+  filter, internal resolution, frame interpolation, colour filter, dialogue text, PAL 60 Hz,
+  volume, speed line, hide the HUD for screenshots, quit; changes apply at once and are kept), **F12** screenshot: the picture without notices, as PNG in the `screenshots` folder next to the exe, **F9** speed line in the top right corner (pictures on screen
   per second, the game's own frame rate, emulation speed); these changes are saved too. **Esc**
   quits (it asks first). Achievement notices show what the achievement was for on a second line,
   and progress of measured achievements (such as "5/10") shows briefly.
@@ -401,4 +413,4 @@ The US release (SLUS-01040) has no such protection.
    Controller buttons can be changed on the **Controls** page of the settings window (stored in
    `VagrantStory.ini` as lines such as `pad_cross=circle`).
 
-   *Window shortcuts:* `F11` / `Alt+Enter` fullscreen | `Tab` (hold) fast-forward | `F2` full 1024×512 VRAM | `F3` aspect ratio (4:3 → 10:7 → 3:2 → 16:10 → 16:9 → 21:9 → 32:9 → fill) | `Shift+F3` 3D widening (GTE) | `F4` HLSL shader mode (sharp / bilinear / Trinitron CRT) | `M` sound on/off | `F9` speed line | `F12` save PPM | `ESC` quit
+   *Window shortcuts:* `F11` / `Alt+Enter` fullscreen | `Tab` (hold) fast-forward | `F2` full 1024×512 VRAM | `F3` aspect ratio (4:3 → 10:7 → 3:2 → 16:10 → 16:9 → 21:9 → 32:9 → fill) | `Shift+F3` 3D widening (GTE) | `F4` HLSL shader mode (sharp / bilinear / Trinitron CRT) | `F1` in-game menu | `M` sound on/off | `F9` speed line | `F12` screenshot (PNG) | `Shift+F12` save VRAM (PPM) | `ESC` quit

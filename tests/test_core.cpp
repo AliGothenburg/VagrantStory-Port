@@ -2,6 +2,7 @@
 #include "vsport/cfg_lifter.hpp"
 #include "vsport/cheats.hpp"
 #include "vsport/free_camera.hpp"
+#include "vsport/instant_text.hpp"
 #include "vsport/gte.hpp"
 #include "vsport/memcard.hpp"
 #include "vsport/mips_decoder.hpp"
@@ -818,6 +819,35 @@ void test_free_camera() {
     CHECK(cam2.apply(rt2, 1.0f, 0.0f, 50u), "Back in play: camera turns again");
 }
 
+// Dialogue text at once: the window draw function is hooked only where its code is, and a window
+// whose text is appearing gets its character count raised as it is entered
+void test_instant_text() {
+    PsxRuntime rt;
+    CpuContext ctx;
+    const u32 F = 0x800C7228u, W = 0x800F4FD8u;
+    InstantText it;
+    it.update(rt, true);
+    CHECK(it.hooked_at() == 0u, "Nothing hooked while the function is not loaded");
+    // Its first instructions, then a return (jr ra / addiu sp,sp,104), and the count load at +0x58
+    rt.write32(F + 0x00u, 0x27BDFF98u); rt.write32(F + 0x04u, 0xAFB20048u); rt.write32(F + 0x08u, 0x00809021u);
+    rt.write32(F + 0x0Cu, 0x03E00008u); rt.write32(F + 0x10u, 0x27BD0068u); rt.write32(F + 0x58u, 0x9656000Cu);
+    it.update(rt, true);
+    CHECK(it.hooked_at() == F, "Window draw function found and hooked");
+    ctx.set_reg(reg::SP, 0x801FFF00u);
+    ctx.set_reg(reg::RA, 0x80010000u);
+    ctx.set_reg(reg::A0, W);
+    rt.write16(W + 0x0Cu, 5u);
+    rt.call_function(ctx, F);
+    CHECK(rt.read16(W + 0x0Cu) == InstantText::COUNT_PAST_ANY_TEXT, "Appearing text is shown at once");
+    rt.write16(W + 0x0Cu, 0u);
+    ctx.set_reg(reg::SP, 0x801FFF00u);
+    rt.call_function(ctx, F);
+    CHECK(rt.read16(W + 0x0Cu) == 0u, "A window without text is left alone");
+    rt.write32(F, 0u); // Another engine loaded there
+    it.update(rt, true);
+    CHECK(it.hooked_at() == 0u, "Hook removed when the code is gone");
+}
+
 // GP1(03h) display off: the picture must be black (the game hides VRAM set-up before movies)
 void test_gpu_display_off_is_black() {
     PsxGpu gpu;
@@ -1249,6 +1279,7 @@ int main() {
     test_save_state_round_trip();
     test_cheat_codes();
     test_free_camera();
+    test_instant_text();
     test_gpu_display_off_is_black();
     test_gpu_otc_and_dma_linked_list();
     test_interpreter_and_lifter_pipeline();

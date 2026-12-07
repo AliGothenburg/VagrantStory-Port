@@ -89,6 +89,7 @@ GameSettings load_settings(const std::filesystem::path& ini) {
         else if (key == "show_launcher") s.show_launcher = num != 0;
         else if (key == "rumble")        s.rumble = num != 0;
         else if (key == "free_camera")   s.free_camera = num != 0;
+        else if (key == "instant_text")  s.instant_text = num != 0;
         else if (key == "show_fps")      s.show_fps = num != 0;
         else if (key == "rumble_strength") s.rumble_strength = clamp_int(num, 25, 100);
         else if (key == "touch_controls") s.touch_controls = clamp_int(num, 0, 2);
@@ -129,6 +130,7 @@ void apply_preset(GameSettings& s, Preset p) {
     s.widescreen     = enh;
     s.frame_interp   = enh;
     s.free_camera    = enh;
+    s.instant_text   = false; // A matter of taste either way: the original pace in both
     s.texture_pack   = enh;
     s.runahead       = 0;
     s.cpu_overclock  = 100;
@@ -175,6 +177,8 @@ void save_settings(const std::filesystem::path& ini, const GameSettings& s) {
     out << "rumble_strength=" << s.rumble_strength << "\n";
     out << "# free_camera: free camera with the right stick (keyboard J/L/I/K)\n";
     out << "free_camera=" << (s.free_camera ? 1 : 0) << "\n";
+    out << "# instant_text: dialogue text shown at once instead of letter by letter\n";
+    out << "instant_text=" << (s.instant_text ? 1 : 0) << "\n";
     out << "# show_fps: speed line in the top right corner (F9 in the game)\n";
     out << "show_fps=" << (s.show_fps ? 1 : 0) << "\n";
     out << "# autosave: save the state on exit and continue from it on start; rewind: hold F8 to rewind\n";
@@ -312,7 +316,7 @@ enum ControlId : int {
     ID_RES_COMBO, ID_TEXFILTER_CHECK,
     ID_CARD_EDIT, ID_CARD_CHANGE, ID_CARD_OPEN,
     ID_MUTE_CHECK, ID_VOLUME_SLIDER, ID_VOLUME_LABEL,
-    ID_SHOW_CHECK, ID_ASPECT_COMBO, ID_RIM_COMBO, ID_PGXP_COMBO, ID_RENDERER_COMBO, ID_GPU_COMBO, ID_RUMBLE_CHECK, ID_FREECAM_CHECK, ID_RUMBLE_STRENGTH_COMBO, ID_COLOR_FILTER_COMBO, ID_CARD_IMPORT, ID_PRESET_ORIGINAL, ID_PRESET_ENHANCED, ID_OVERCLOCK_COMBO, ID_AUTOSAVE_CHECK, ID_REWIND_CHECK, ID_CHEATS_CHECK, ID_CHEATS_OPEN, ID_REVERB_CHECK, ID_CUBIC_CHECK, ID_TEXPACK_CHECK, ID_TEXPACK_OPEN, ID_TEXDUMP_CHECK, ID_INTERP_CHECK, ID_RUNAHEAD_COMBO, ID_RA_CHECK, ID_RA_USER, ID_RA_PASS, ID_RA_LOGIN, ID_RA_LOGOUT, ID_RA_STATUS, ID_PAL60_CHECK, ID_LANG_COMBO,
+    ID_SHOW_CHECK, ID_ASPECT_COMBO, ID_RIM_COMBO, ID_PGXP_COMBO, ID_RENDERER_COMBO, ID_GPU_COMBO, ID_RUMBLE_CHECK, ID_FREECAM_CHECK, ID_RUMBLE_STRENGTH_COMBO, ID_COLOR_FILTER_COMBO, ID_CARD_IMPORT, ID_PRESET_ORIGINAL, ID_PRESET_ENHANCED, ID_INSTANT_TEXT_CHECK, ID_OVERCLOCK_COMBO, ID_AUTOSAVE_CHECK, ID_REWIND_CHECK, ID_CHEATS_CHECK, ID_CHEATS_OPEN, ID_REVERB_CHECK, ID_CUBIC_CHECK, ID_TEXPACK_CHECK, ID_TEXPACK_OPEN, ID_TEXDUMP_CHECK, ID_INTERP_CHECK, ID_RUNAHEAD_COMBO, ID_RA_CHECK, ID_RA_USER, ID_RA_PASS, ID_RA_LOGIN, ID_RA_LOGOUT, ID_RA_STATUS, ID_PAL60_CHECK, ID_LANG_COMBO,
     ID_PAD_COMBO0 = 300, // .. ID_PAD_COMBO0 + REMAP_COUNT - 1
     ID_PAD_DEFAULTS = 400,
     ID_NAV0 = 500,       // .. ID_NAV0 + PAGE_COUNT - 1: page buttons on the left
@@ -690,6 +694,8 @@ void build_controls(LauncherState& st) {
     }
     y += 36;
     add_check(st, txt(L"Free camera with the right stick (keyboard: J / L turn, I / K tilt)", L"Sağ çubukla serbest kamera (klavyede J / L döndür, I / K eğ)"), LX, y, IW, 20, ID_FREECAM_CHECK, s.free_camera);
+    y += 28;
+    add_check(st, txt(L"Show dialogue text at once (instead of letter by letter)", L"Diyalog yazısını bir anda göster (harf harf yerine)"), LX, y, IW, 20, ID_INSTANT_TEXT_CHECK, s.instant_text);
     pad_select(st, s.pad_map);
 
     // --- Advanced: emulation tweaks ---
@@ -804,6 +810,7 @@ void read_controls(LauncherState& st) {
     s.show_launcher = SendMessageW(item(st, ID_SHOW_CHECK), BM_GETCHECK, 0, 0) == BST_CHECKED;
     s.rumble        = SendMessageW(item(st, ID_RUMBLE_CHECK), BM_GETCHECK, 0, 0) == BST_CHECKED;
     s.free_camera   = SendMessageW(item(st, ID_FREECAM_CHECK), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    s.instant_text  = SendMessageW(item(st, ID_INSTANT_TEXT_CHECK), BM_GETCHECK, 0, 0) == BST_CHECKED;
     {
         const LRESULT sel = SendMessageW(item(st, ID_RUMBLE_STRENGTH_COMBO), CB_GETCURSEL, 0, 0);
         if (sel >= 0 && sel < static_cast<LRESULT>(std::size(RUMBLE_STRENGTHS))) s.rumble_strength = RUMBLE_STRENGTHS[sel];

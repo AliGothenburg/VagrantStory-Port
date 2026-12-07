@@ -565,6 +565,20 @@ void PsxGpu::flush_hr() {
                 black_beside_2d_layer(clip_x1_, clip_y1_, clip_x2_, clip_y2_);
             }
         }
+        if (hide_2d_ && pgxp_ && pgxp_->enabled()) {
+            // Screenshot mode: 2D pieces (HUD, text, menus) are not drawn into the upscaled picture
+            std::size_t keep = 0;
+            for (std::size_t i = 0; i < hr_batch_.size(); ++i) {
+                const HrPrim& p = hr_batch_[i];
+                if (p.flat && !p.rim && !p.self_tex) continue;
+                hr_batch_[keep] = hr_batch_[i];
+                hr_batch_offs_[keep] = hr_batch_offs_[i];
+                ++keep;
+            }
+            hr_batch_.resize(keep);
+            hr_batch_offs_.resize(keep);
+            if (hr_batch_.empty()) return;
+        }
         if (hud_squash_on()) squash_flat_prims();
         hr_->draw(hr_batch_, batch_y1_, batch_y2_, vram_.data());
         if (interp_on_) {
@@ -1371,8 +1385,12 @@ void PsxGpu::interp_on_swap() {
             if (rects_overlap(w[0], w[1], w[2], w[3], dx1, dy1, dx2, dy2)) rec_cur_.safe = false;
         }
     }
-    // Only the steady 2-vblank rhythm is interpolated (the in-between picture is exactly halfway)
-    const bool usable = interval == 2u && rec_prev_.safe && rec_cur_.safe && !rec_prev_.ops.empty() && !rec_cur_.ops.empty();
+    // Pictures that stay 2, 3 or 4 vblanks (25 fps, slowdowns, intro text) get an in-between
+    // picture shown for the vblank before the new one. It is where things were one vblank before
+    // the new picture: back from it by 1/interval of the way (halfway for the usual 2), so every
+    // new picture comes exactly one vblank later and the motion keeps its pace through slowdowns.
+    const bool usable = interval >= 2u && interval <= 4u && rec_prev_.safe && rec_cur_.safe && !rec_prev_.ops.empty() && !rec_cur_.ops.empty();
+    const float back = usable ? 1.0f / static_cast<float>(interval) : 0.5f;
     if (usable) {
         struct Ref {
             const HrPrim* p;
@@ -1542,10 +1560,10 @@ void PsxGpu::interp_on_swap() {
                 for (int v = 0; v < 3; ++v) {
                     GpuVertex& b = q.v[v];
                     Group& m = groups[corner_group[c0 + static_cast<u32>(v)]];
-                    m.dx += (ax[v] - vpos_x(b)) * 0.5f;
-                    m.dy += (ay[v] - vpos_y(b)) * 0.5f;
+                    m.dx += (ax[v] - vpos_x(b)) * back;
+                    m.dy += (ay[v] - vpos_y(b)) * back;
                     ++m.n;
-                    if (a.v[v].exact && b.exact) b.fz = (a.v[v].fz + b.fz) * 0.5f;
+                    if (a.v[v].exact && b.exact) b.fz = b.fz + (a.v[v].fz - b.fz) * back;
                 }
             }
         }

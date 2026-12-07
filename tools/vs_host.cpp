@@ -2,6 +2,7 @@
 #include "vsport/cheats.hpp"
 #include "vsport/free_camera.hpp"
 #include "vsport/i18n.hpp"
+#include "vsport/instant_text.hpp"
 #include "vsport/pad_mapping.hpp"
 #include "vsport/psx_exe.hpp"
 #include "vsport/runtime.hpp"
@@ -249,6 +250,9 @@ struct Win32HostState {
     bool self_demo          = false;
     bool show_full_vram     = false;
     bool show_stats         = false; // F9: speed line in the top right corner
+    bool menu_open          = false; // F1 / L3+R3: in-game menu (the game waits while it is open)
+    bool screenshot_requested = false; // F12: save the picture as PNG in the screenshots folder
+    std::vector<WPARAM> menu_keys;   // Keys pressed while the menu is open, for the menu
     bool widescreen         = false; // Widen the 3D view to the picture aspect (GTE hack)
     int aspect              = 0;     // Index into launcher::ASPECT_VALUES
     float demo_angle        = 0.0f;
@@ -414,6 +418,14 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             }
             break;
         case WM_KEYDOWN:
+            if (st && st->menu_open) { // The in-game menu takes every key while it is open
+                st->menu_keys.push_back(wparam);
+                return 0;
+            }
+            if (st && wparam == VK_F1) {
+                st->menu_open = true;
+                return 0;
+            }
             if (wparam == VK_ESCAPE) {
                 if (st && st->fullscreen) {
                     st->toggle_fullscreen(hwnd); // Leave fullscreen first so the dialog is visible
@@ -465,8 +477,12 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 st->show_stats = !st->show_stats;
                 if (!st->show_stats && st->d3d && st->d3d->is_initialized()) st->d3d->set_stats_text(L"");
             } else if (st && wparam == VK_F12) {
-                st->rt->gpu().dump_ppm("vram_snapshot.ppm", true);
-                std::cout << "[vs_host] VRAM picture saved: vram_snapshot.ppm\n";
+                if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+                    st->rt->gpu().dump_ppm("vram_snapshot.ppm", true); // Developers: the whole VRAM
+                    std::cout << "[vs_host] VRAM picture saved: vram_snapshot.ppm\n";
+                } else {
+                    st->screenshot_requested = true; // Taken at the next picture (see the main loop)
+                }
             }
             break;
         case WM_CLOSE:
@@ -541,6 +557,14 @@ int main(int argc, char** argv) {
     int interp_flag = -1;                           // --interp 0/1: frame interpolation (-1 = from settings)
     bool show_fps_flag = false;                     // --show-fps: speed line (as F9)
     int show_slot_flag = 0;                         // --show-slot N: the F6 slot notice at start (diagnostics)
+    bool instant_text_flag = false;                 // --instant-text: dialogue text at once
+    u32 show_menu_flag = 0;                         // --show-menu N: open the in-game menu at vblank N (test)
+    std::filesystem::path screenshot_dir;           // --screenshot DIR N: F12 picture into DIR at vblank N (test)
+    u32 screenshot_at_vb = 0;
+    bool hide_2d_flag = false;                      // --hide-2d: no 2D layer in the upscaled picture
+#ifdef _WIN32
+    std::vector<WPARAM> menu_test_keys;             // --menu-keys: keys fed to the menu (test)
+#endif
     u32 simulate_lost_vb = 0;                       // --simulate-device-lost N: act as if the device was lost at vblank N
     int color_filter_flag = -1;                     // --color-filter 0..3 (-1 = from settings)
     int runahead_flag = -1;                         // --runahead N: vblanks run ahead (-1 = from settings)
@@ -617,6 +641,32 @@ int main(int argc, char** argv) {
             show_fps_flag = true;
         } else if (arg == "--simulate-device-lost" && i + 1 < argc) {
             simulate_lost_vb = static_cast<u32>(std::atoi(argv[++i]));
+        } else if (arg == "--show-menu" && i + 1 < argc) {
+            show_menu_flag = static_cast<u32>(std::atoi(argv[++i])); // Test: open the menu at vblank N
+#ifdef _WIN32
+        } else if (arg == "--menu-keys" && i + 1 < argc) {
+            // Test: keys for the menu, e.g. DOWN,DOWN,RIGHT,ENTER
+            std::string list = argv[++i];
+            std::size_t p = 0;
+            while (p <= list.size()) {
+                const std::size_t c = list.find(',', p);
+                const std::string k = list.substr(p, c == std::string::npos ? std::string::npos : c - p);
+                if (k == "UP") menu_test_keys.push_back(VK_UP);
+                else if (k == "DOWN") menu_test_keys.push_back(VK_DOWN);
+                else if (k == "LEFT") menu_test_keys.push_back(VK_LEFT);
+                else if (k == "RIGHT") menu_test_keys.push_back(VK_RIGHT);
+                else if (k == "ENTER") menu_test_keys.push_back(VK_RETURN);
+                if (c == std::string::npos) break;
+                p = c + 1;
+            }
+#endif
+        } else if (arg == "--screenshot" && i + 2 < argc) {
+            screenshot_dir = argv[++i]; // Test: an F12 screenshot into DIR at vblank N
+            screenshot_at_vb = static_cast<u32>(std::atoi(argv[++i]));
+        } else if (arg == "--hide-2d") {
+            hide_2d_flag = true;
+        } else if (arg == "--instant-text") {
+            instant_text_flag = true;
         } else if (arg == "--show-slot" && i + 1 < argc) {
             show_slot_flag = std::clamp(std::atoi(argv[++i]), 1, 5);
         } else if (arg == "--color-filter" && i + 1 < argc) {
@@ -845,6 +895,8 @@ int main(int argc, char** argv) {
     const bool rumble_on = rumble_flag >= 0 ? rumble_flag == 1 : (use_settings ? settings.rumble : false);
     rt.set_pad_dualshock(rumble_on);
     const bool free_cam_on = use_settings ? settings.free_camera : true;
+    InstantText instant_text;
+    bool instant_text_on = instant_text_flag || (use_settings && settings.instant_text);
     FreeCamera free_cam;
 #ifdef _WIN32
     host_log("Free camera: %s", free_cam_on ? "on (right stick, J/L/I/K)" : "off");
@@ -1192,6 +1244,7 @@ int main(int argc, char** argv) {
     host_state.hidden = hidden_window;
     host_log("Game window created (%s)", hwnd ? "ok" : "FAILED");
 
+    bool gpu_renderer_wanted = false; // Upscaled picture on the graphics card (the in-game menu keeps it so)
     if (!sw_present) {
         std::string d3d_err;
         RECT client{};
@@ -1205,6 +1258,7 @@ int main(int argc, char** argv) {
             if (color_filter_flag >= 0) d3d.set_color_filter(color_filter_flag);
             // Default: graphics card (settings "renderer" 0); --gpu-hr / --cpu-hr override
             const bool want_gpu = gpu_hr == 1 || (gpu_hr < 0 && (!use_settings || settings.renderer == 0));
+            gpu_renderer_wanted = want_gpu;
             if (!want_gpu && rt.gpu().internal_scale() > 6u) {
                 rt.gpu().set_internal_scale(6); // 7x / 8x are far too slow on the processor
                 host_log("Processor renderer: internal resolution limited to 6x");
@@ -1243,6 +1297,7 @@ int main(int argc, char** argv) {
         }
     }
     if (show_fps_flag) host_state.show_stats = true;
+    if (hide_2d_flag) rt.gpu().set_hide_2d(true);
     if (hidden_window) audio.set_muted(true); // Test window: silent, also with settings
     host_state.update_window_title(hwnd);
 
@@ -1366,6 +1421,147 @@ int main(int argc, char** argv) {
         return ok;
     };
 
+    // In-game menu (F1, or L3 + R3 on a controller). It runs inside the vblank callback, so the game
+    // waits while it is open; the last picture is shown again under it. Changes apply at once and
+    // are kept for the next start.
+    struct MenuItem {
+        std::function<std::string()> text;
+        std::function<void(int)> act; // -1 / +1 = left / right, 0 = confirm
+    };
+    bool quit_armed = false;
+    const auto run_menu = [&]() {
+        const auto on_off = [](bool b) { return std::string(b ? txt("On", "Açık") : txt("Off", "Kapalı")); };
+        const auto wrap = [](int v, int d, int n) { return ((v + d) % n + n) % n; };
+        static const char* const FILTER_EN[] = {"Sharp pixels", "Smooth", "CRT"};
+        static const char* const FILTER_TR[] = {"Keskin piksel", "Yumuşak", "CRT"};
+        static const char* const COLOR_EN[] = {"Off", "Protanopia", "Deuteranopia", "Tritanopia"};
+        static const char* const COLOR_TR[] = {"Kapalı", "Protanopi", "Döteranopi", "Tritanopi"};
+        int color_filter = use_settings ? settings.color_filter : 0;
+        std::vector<MenuItem> items;
+        bool close = false;
+        items.push_back({[] { return std::string(txt("Continue", "Devam et")); }, [&](int d) { if (d == 0) close = true; }});
+        items.push_back({[&] { return txt("Save state (slot ", "Durum kaydet (yuva ") + std::to_string(host_state.state_slot) + ")"; },
+                         [&](int d) { if (d == 0) { host_state.state_op = Win32HostState::OP_SAVE; rt.request_break(); close = true; } }});
+        items.push_back({[&] { return txt("Load state (slot ", "Durum yükle (yuva ") + std::to_string(host_state.state_slot) + ")"; },
+                         [&](int d) { if (d == 0) { host_state.state_op = Win32HostState::OP_LOAD; rt.request_break(); close = true; } }});
+        items.push_back({[&] { return std::string(txt("State slot\t", "Durum yuvası\t")) + std::to_string(host_state.state_slot); },
+                         [&](int d) { host_state.state_slot = wrap(host_state.state_slot - 1, d == 0 ? 1 : d, 5) + 1; }});
+        items.push_back({[&] { return std::string(txt("Aspect ratio\t", "Görüntü oranı\t")) + launcher::aspect_name(host_state.aspect); },
+                         [&](int d) {
+                             host_state.aspect = wrap(host_state.aspect, d == 0 ? 1 : d, launcher::ASPECT_COUNT);
+                             host_state.widescreen = host_state.aspect != 0;
+                             host_state.fit_window_to_aspect(hwnd);
+                             host_state.apply_gte_widening(hwnd);
+                             host_state.update_window_title(hwnd);
+                         }});
+        items.push_back({[&] { return std::string(txt("Widen 3D view\t", "3D genişlet\t")) + on_off(host_state.widescreen); },
+                         [&](int) { host_state.widescreen = !host_state.widescreen; host_state.apply_gte_widening(hwnd); }});
+        items.push_back({[&] { const int m = static_cast<int>(d3d.shader_mode()); return std::string(txt("Picture filter\t", "Görüntü filtresi\t")) + txt(FILTER_EN[m], FILTER_TR[m]); },
+                         [&](int d) { const int n = wrap(static_cast<int>(d3d.shader_mode()), d == 0 ? 1 : d, 3); d3d.set_shader_mode(static_cast<UpscaleShaderMode>(n)); }});
+        items.push_back({[&] { return std::string(txt("Internal resolution\t", "İç çözünürlük\t")) + std::to_string(rt.gpu().internal_scale()) + "x"; },
+                         [&](int d) {
+                             const bool on_gpu = rt.gpu().hr_backend() && rt.gpu().hr_backend()->gpu_picture_view();
+                             const int top = (gpu_renderer_wanted || on_gpu) ? 8 : 6;
+                             const int s = std::clamp(static_cast<int>(rt.gpu().internal_scale()) + (d == 0 ? 1 : d), 1, top);
+                             rt.gpu().set_internal_scale(static_cast<u32>(s));
+                             if (s > 1 && gpu_renderer_wanted && !(rt.gpu().hr_backend() && rt.gpu().hr_backend()->gpu_picture_view())) use_gpu_hr(d3d.device_handle());
+                             rt.pgxp().set_enabled(pgxp_mode > 0 && s > 1);
+                         }});
+        items.push_back({[&] { return std::string(txt("Frame interpolation\t", "Ara kare\t")) + on_off(rt.gpu().frame_interpolation()); },
+                         [&](int) { if (runahead == 0) rt.gpu().set_frame_interpolation(!rt.gpu().frame_interpolation()); }});
+        items.push_back({[&] { return std::string(txt("Colour filter\t", "Renk filtresi\t")) + txt(COLOR_EN[color_filter], COLOR_TR[color_filter]); },
+                         [&](int d) { color_filter = wrap(color_filter, d == 0 ? 1 : d, COLOR_FILTER_COUNT); d3d.set_color_filter(color_filter); if (use_settings) settings.color_filter = color_filter; }});
+        items.push_back({[&] { return std::string(txt("Dialogue text\t", "Diyalog yazısı\t")) + (instant_text_on ? txt("At once", "Bir anda") : txt("Letter by letter", "Harf harf")); },
+                         [&](int) { instant_text_on = !instant_text_on; }});
+        items.push_back({[&] { return std::string("PAL 60 Hz\t") + on_off(rt.pal60()); },
+                         [&](int) { rt.set_pal60(!rt.pal60()); }});
+        items.push_back({[&] { return std::string(txt("Volume\t", "Ses düzeyi\t")) + (audio.is_muted() ? std::string(txt("muted", "kapalı")) : std::to_string(audio.volume()) + "%"); },
+                         [&](int d) {
+                             if (d == 0) { audio.toggle_mute(); return; }
+                             if (audio.is_muted()) audio.toggle_mute();
+                             audio.set_volume(static_cast<u32>(std::clamp(static_cast<int>(audio.volume()) + d * 10, 0, 100)));
+                         }});
+        items.push_back({[&] { return std::string(txt("Speed line (F9)\t", "Hız satırı (F9)\t")) + on_off(host_state.show_stats); },
+                         [&](int) { host_state.show_stats = !host_state.show_stats; if (!host_state.show_stats) d3d.set_stats_text(L""); }});
+        items.push_back({[&] { return std::string(txt("Hide HUD (screenshots, F12)\t", "HUD'u gizle (ekran görüntüsü, F12)\t")) + on_off(rt.gpu().hide_2d()); },
+                         [&](int) { rt.gpu().set_hide_2d(!rt.gpu().hide_2d()); }});
+        items.push_back({[&] { return std::string(quit_armed ? txt("Quit: press again", "Çıkış: tekrar basın") : txt("Quit the game", "Oyundan çık")); },
+                         [&](int d) {
+                             if (d != 0) return;
+                             if (quit_armed) { close = true; PostQuitMessage(0); } else quit_armed = true;
+                         }});
+
+        int sel = 0;
+        for (WPARAM k : menu_test_keys) host_state.menu_keys.push_back(k); // Test: keys given on the command line
+        menu_test_keys.clear();
+        u16 prev_pad = 0xFFFFu; // Buttons held when the menu opened do nothing until let go
+        ULONGLONG repeat_at = 0;
+        host_log("Menu opened");
+        int test_frames = 0;
+        while (!close && running && host_state.menu_open) {
+            while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) { running = false; rt.request_break(); close = true; }
+                TranslateMessage(&msg);
+                DispatchMessageA(&msg);
+            }
+            // Controller: d-pad / left stick moves, × or ○ confirms, △ / START / L3+R3 closes
+            const u16 pad = hidden_window ? 0u : gamepad.poll();
+            const u16 fresh = static_cast<u16>(pad & ~prev_pad);
+            const ULONGLONG now = GetTickCount64();
+            u16 held = 0;
+            if ((pad & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT)) != 0 && (pad & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT)) == (prev_pad & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT))) {
+                if (now >= repeat_at) { held = pad; repeat_at = now + 120; } // Held direction repeats
+            } else if (fresh != 0) {
+                repeat_at = now + 400;
+            }
+            prev_pad = pad;
+            const u16 go = static_cast<u16>(fresh | held);
+            std::vector<WPARAM> keys;
+            keys.swap(host_state.menu_keys);
+            if (go & pad::UP) keys.push_back(VK_UP);
+            if (go & pad::DOWN) keys.push_back(VK_DOWN);
+            if (go & pad::LEFT) keys.push_back(VK_LEFT);
+            if (go & pad::RIGHT) keys.push_back(VK_RIGHT);
+            if (fresh & (pad::CROSS | pad::CIRCLE)) keys.push_back(VK_RETURN);
+            if ((fresh & (pad::TRIANGLE | pad::START)) || ((fresh & (pad::L3 | pad::R3)) && (pad & pad::L3) && (pad & pad::R3))) keys.push_back(VK_F1);
+            const int count = static_cast<int>(items.size());
+            for (WPARAM k : keys) {
+                if (k == VK_UP) { sel = (sel + count - 1) % count; quit_armed = false; }
+                else if (k == VK_DOWN) { sel = (sel + 1) % count; quit_armed = false; }
+                else if (k == VK_LEFT) items[static_cast<std::size_t>(sel)].act(-1);
+                else if (k == VK_RIGHT) items[static_cast<std::size_t>(sel)].act(1);
+                else if (k == VK_RETURN || k == VK_SPACE) items[static_cast<std::size_t>(sel)].act(0);
+                else if (k == VK_ESCAPE || k == VK_F1 || k == VK_BACK) close = true;
+                if (close) break;
+            }
+            // The menu text: the chosen line marked, values after a tab
+            std::string text = txt("MENU", "MENÜ");
+            text += txt("      (arrows / d-pad, Enter / ×, Esc / △)", "      (oklar / yön, Enter / ×, Esc / △)");
+            text += "\n";
+            for (int i = 0; i < count; ++i) {
+                text += (i == sel ? "\xE2\x96\xB6  " : "     ");
+                text += items[static_cast<std::size_t>(i)].text();
+                text += "\n";
+            }
+            std::wstring wt(static_cast<std::size_t>(MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0)), L'\0');
+            if (!wt.empty()) { MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, wt.data(), static_cast<int>(wt.size())); wt.pop_back(); }
+            if (d3d.is_initialized()) {
+                d3d.set_menu_text(close ? L"" : wt);
+                const bool dump_now = hidden_window && !window_dump_path.empty() && ++test_frames == 3;
+                if (dump_now) d3d.request_backbuffer_dump(window_dump_path);
+                d3d.present_vram(rt.gpu(), host_state.show_full_vram,
+                                 launcher::ASPECT_VALUES[std::clamp(host_state.aspect, 0, launcher::ASPECT_COUNT - 1)], false);
+                if (dump_now) { window_dump_path.clear(); PostQuitMessage(0); }
+            }
+            Sleep(16);
+        }
+        host_state.menu_open = false;
+        quit_armed = false;
+        if (d3d.is_initialized()) d3d.set_menu_text(L"");
+        host_log("Menu closed");
+    };
+    u16 prev_l3r3 = 0;
+
     auto present_and_pump = [&]() {
         while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) {
@@ -1378,6 +1574,9 @@ int main(int argc, char** argv) {
             TranslateMessage(&msg);
             DispatchMessageA(&msg);
         }
+        if (!running) return;
+        if (show_menu_flag != 0 && rt.vblank_count() >= show_menu_flag) { show_menu_flag = 0; host_state.menu_open = true; } // Test
+        if (host_state.menu_open) run_menu();
         if (!running) return;
         achievements.pump(); // Server answers (login, game, unlocks)
         cheats.apply(rt);
@@ -1440,6 +1639,14 @@ int main(int argc, char** argv) {
                 if ((GetAsyncKeyState(k.vk) & 0x8000) != 0) pressed |= k.bit;
             }
         }
+        // L3 + R3 together opens the in-game menu (not passed to the game)
+        if ((pressed & pad::L3) && (pressed & pad::R3)) {
+            if (!((prev_l3r3 & pad::L3) && (prev_l3r3 & pad::R3))) host_state.menu_open = true;
+            pressed = static_cast<u16>(pressed & ~(pad::L3 | pad::R3));
+            prev_l3r3 = pad::L3 | pad::R3;
+        } else {
+            prev_l3r3 = static_cast<u16>(pressed & (pad::L3 | pad::R3));
+        }
         rt.set_pad_buttons(static_cast<u16>(~pressed));
         cheats.apply(rt);
         if (free_cam_on) free_cam.apply(rt, cam_x, cam_y, rt.video_60hz() ? 60u : 50u);
@@ -1461,6 +1668,7 @@ int main(int argc, char** argv) {
             cam_log_status = st;
         }
         if (rumble_on && !hidden_window) gamepad.set_rumble(rt.pad_motor_small(), rt.pad_motor_large());
+        instant_text.update(rt, instant_text_on);
 
         // Stream synthesized PS1 SPU 44.1 kHz Stereo PCM to Windows audio ring buffer (runahead:
         // the main loop takes the sound of the real vblank only)
@@ -1474,9 +1682,28 @@ int main(int argc, char** argv) {
             const u32 shown_vb = runahead > 0 ? ra_real_vb : rt.vblank_count(); // Runahead: count of the real timeline
             const bool dump_now = !window_dump_path.empty() && shown_vb >= window_dump_frame;
             if (dump_now) d3d.request_backbuffer_dump(window_dump_path);
+            std::filesystem::path shot;
+            if (host_state.screenshot_requested || (screenshot_at_vb != 0 && shown_vb >= screenshot_at_vb)) {
+                // F12: screenshots\VagrantStory_YYYYMMDD_HHMMSS.png next to the exe
+                host_state.screenshot_requested = false;
+                screenshot_at_vb = 0;
+                std::time_t t = std::time(nullptr);
+                std::tm tmv{};
+                localtime_s(&tmv, &t);
+                char name[64];
+                std::strftime(name, sizeof(name), "VagrantStory_%Y%m%d_%H%M%S.png", &tmv);
+                shot = (screenshot_dir.empty() ? launcher::settings_path().parent_path() / "screenshots" : screenshot_dir) / name;
+                d3d.request_screenshot(shot);
+            }
             // No vsync: pacing comes from throttle_frame(), not the monitor's refresh rate
             d3d.present_vram(rt.gpu(), host_state.show_full_vram,
                              launcher::ASPECT_VALUES[std::clamp(host_state.aspect, 0, launcher::ASPECT_COUNT - 1)], false);
+            if (!shot.empty()) {
+                const bool ok = d3d.screenshot_ok();
+                host_log("Screenshot %s: %s", shot.filename().string().c_str(), ok ? "saved" : "NOT SAVED");
+                host_state.show_notice(hwnd, ok ? txt("Screenshot saved: ", "Ekran görüntüsü kaydedildi: ") + shot.filename().string()
+                                                : std::string(txt("Screenshot could not be saved", "Ekran görüntüsü kaydedilemedi")));
+            }
             if (dump_now) {
                 std::printf("[vs_host] Window picture saved: %s (vblank %u)\n", window_dump_path.c_str(), rt.vblank_count());
                 std::fflush(stdout);
@@ -1666,6 +1893,12 @@ int main(int argc, char** argv) {
         settings.aspect     = host_state.aspect;
         settings.muted      = audio.is_muted();
         settings.show_fps   = host_state.show_stats;
+        // In-game menu changes
+        settings.internal_scale = static_cast<int>(rt.gpu().internal_scale());
+        settings.frame_interp   = runahead == 0 ? rt.gpu().frame_interpolation() : settings.frame_interp;
+        settings.instant_text   = instant_text_on;
+        settings.pal60          = rt.pal60();
+        settings.volume         = static_cast<int>(audio.volume());
         launcher::save_settings(launcher::settings_path(), settings);
         host_log("Settings saved");
     }
