@@ -31,7 +31,7 @@ struct alignas(16) DisplayConstants {
     u32   use_hr;         // 1 = read the upscaled picture (internal resolution) from HrTex
     u32   hr_w;           // Upscaled VRAM width / height (1024*N, 512*N)
     u32   hr_h;
-    u32   pad0;
+    u32   color_filter;   // Colour blindness filter (vsport/color_filter.hpp): 0 = off
 };
 
 constexpr const char* kVramHlslSource = R"(
@@ -44,8 +44,20 @@ cbuffer DisplayCB : register(b0) {
     uint   use_hr;
     uint   hr_w;
     uint   hr_h;
-    uint   pad0;
+    uint   color_filter;
 };
+
+// Colour blindness filter, the same as vsport/color_filter.hpp (keep the numbers in step): the
+// colour difference the eye cannot see is moved into the channels it can
+float3 ColorFilter(float3 c) {
+    if (color_filter == 0u) return c;
+    float3x3 sim;
+    if (color_filter == 1u)      sim = float3x3(0.152286f, 1.052583f, -0.204868f,  0.114503f, 0.786281f, 0.099216f,  -0.003882f, -0.048116f, 1.051998f);
+    else if (color_filter == 2u) sim = float3x3(0.367322f, 0.860646f, -0.227968f,  0.280085f, 0.672501f, 0.047413f,  -0.011820f, 0.042940f, 0.968881f);
+    else                         sim = float3x3(1.255528f, -0.076749f, -0.178779f, -0.078411f, 0.930809f, 0.147602f,   0.004733f, 0.691367f, 0.303900f);
+    const float3 err = c - mul(sim, c);
+    return saturate(c + float3(0.0f, 0.7f * err.r + err.g, 0.7f * err.r + err.b));
+}
 
 Texture2D<uint> VramTex : register(t0);
 Texture2D<uint> HrTex   : register(t1);
@@ -139,7 +151,7 @@ float3 SampleArea(float2 tex_coord, float2 ratio) {
     return sum / float(n * n);
 }
 
-float4 PSMain(VSOut pin) : SV_TARGET {
+float4 PSPicture(VSOut pin) {
     float2 tex_coord = pin.uv * disp_size;
 
     const float2 ratio = disp_size / max(view_size, float2(1.0f, 1.0f));
@@ -184,6 +196,10 @@ float4 PSMain(VSOut pin) : SV_TARGET {
 
     return float4(saturate(col * scan_mul * mask * vig * 1.08f), 1.0f);
 }
+
+float4 PSMain(VSOut pin) : SV_TARGET {
+    return float4(ColorFilter(PSPicture(pin).rgb), 1.0f);
+}
 )";
 
 } // namespace
@@ -225,29 +241,47 @@ struct D3D11Renderer::Impl {
     }
     ComPtr<ID3D11VertexShader>     vs;
     ComPtr<ID3D11PixelShader>      ps;
-    // Notice overlay
+    // Text boxes over the picture: notices (bottom centre) and the speed line (top right)
     ComPtr<ID3D11PixelShader>      ps_overlay;
     ComPtr<ID3D11BlendState>       blend_premul;
-    ComPtr<ID3D11Texture2D>        overlay_tex;
-    ComPtr<ID3D11ShaderResourceView> overlay_srv;
-    std::wstring overlay_text;
-    u32 overlay_w = 0, overlay_h = 0, overlay_for_h = 0; // Texture size; backbuffer height it was made for
+    struct TextBox {
+        ComPtr<ID3D11Texture2D>          tex;
+        ComPtr<ID3D11ShaderResourceView> srv;
+        std::wstring text;
+        u32 w = 0, h = 0, for_h = 0; // Texture size; backbuffer height it was made for
+        int font_div = 30;           // Font height = backbuffer height / font_div
+        std::vector<u32> image;      // Optional picture above the text (0xFFRRGGBB)
+        u32 img_w = 0, img_h = 0;
+        void set(const std::wstring& t) {
+            if (t == text && image.empty()) return;
+            text = t; image.clear(); img_w = img_h = 0; srv.Reset(); tex.Reset();
+        }
+    };
+    TextBox notice, stats;
 
-    // Renders the notice with GDI (grey-scale antialiasing) into a premultiplied-alpha texture
-    bool build_overlay(u32 screen_h) {
-        overlay_tex.Reset();
-        overlay_srv.Reset();
-        overlay_for_h = screen_h;
-        if (overlay_text.empty()) return false;
-        const int font_px = std::max(16, static_cast<int>(screen_h) / 30);
+    // Renders a text box with GDI (grey-scale antialiasing) into a premultiplied-alpha texture
+    bool build_text(TextBox& box, u32 screen_h) {
+        box.tex.Reset();
+        box.srv.Reset();
+        box.for_h = screen_h;
+        if (box.text.empty()) return false;
+        const std::wstring& overlay_text = box.text;
+        const int font_px = std::max(12, static_cast<int>(screen_h) / box.font_div);
         const int pad = font_px / 2;
         HDC dc = CreateCompatibleDC(nullptr);
         HFONT font = CreateFontW(-font_px, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                                  CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         HGDIOBJ old_font = SelectObject(dc, font);
         RECT tr{0, 0, 0, 0};
-        DrawTextW(dc, overlay_text.c_str(), -1, &tr, DT_CALCRECT | DT_NOPREFIX | DT_SINGLELINE);
-        const int w = tr.right + 2 * pad, h = tr.bottom + 2 * pad;
+        // Lines split at '\n' (an achievement and what it was for), centred
+        const UINT fmt = overlay_text.find(L'\n') != std::wstring::npos ? (DT_NOPREFIX | DT_CENTER) : (DT_NOPREFIX | DT_SINGLELINE);
+        DrawTextW(dc, overlay_text.c_str(), -1, &tr, DT_CALCRECT | fmt);
+        // Optional picture above the text (save state slot), scaled to about a quarter of the screen height
+        const bool has_img = !box.image.empty() && box.img_w > 0 && box.img_h > 0;
+        const int ih = has_img ? std::max(static_cast<int>(box.img_h), static_cast<int>(screen_h) / 4) : 0;
+        const int iw = has_img ? static_cast<int>(static_cast<long long>(box.img_w) * ih / box.img_h) : 0;
+        const int top = has_img ? ih + pad : 0;
+        const int w = std::max(static_cast<int>(tr.right), iw) + 2 * pad, h = top + tr.bottom + 2 * pad;
         BITMAPINFO bi{};
         bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
         bi.bmiHeader.biWidth = w;
@@ -262,8 +296,8 @@ struct D3D11Renderer::Impl {
             std::memset(bits, 0, static_cast<std::size_t>(w) * h * 4u);
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, RGB(255, 255, 255));
-            RECT dr{pad, pad, w - pad, h - pad};
-            DrawTextW(dc, overlay_text.c_str(), -1, &dr, DT_NOPREFIX | DT_SINGLELINE);
+            RECT dr{pad, pad + top, w - pad, h - pad};
+            DrawTextW(dc, overlay_text.c_str(), -1, &dr, has_img ? (fmt | DT_CENTER) : fmt);
             GdiFlush();
             // White text over a dark, partly transparent box (premultiplied: rgb = coverage)
             auto* px = static_cast<u32*>(bits);
@@ -272,16 +306,28 @@ struct D3D11Renderer::Impl {
                 const u32 a = cov + ((255u - cov) * 170u) / 255u;
                 px[i] = cov | (cov << 8) | (cov << 16) | (a << 24);
             }
+            if (has_img) {
+                // Opaque picture, centred, nearest-neighbour (texture layout R G B A)
+                const int x0 = (w - iw) / 2;
+                for (int y = 0; y < ih; ++y) {
+                    const u32* src = box.image.data() + static_cast<std::size_t>(static_cast<u32>(y) * box.img_h / static_cast<u32>(ih)) * box.img_w;
+                    u32* dst = px + static_cast<std::size_t>(pad + y) * w + x0;
+                    for (int x = 0; x < iw; ++x) {
+                        const u32 c = src[static_cast<u32>(x) * box.img_w / static_cast<u32>(iw)]; // 0xFFRRGGBB
+                        dst[x] = ((c >> 16) & 0xFFu) | (c & 0xFF00u) | ((c & 0xFFu) << 16) | 0xFF000000u;
+                    }
+                }
+            }
             D3D11_TEXTURE2D_DESC td{};
             td.Width = static_cast<UINT>(w); td.Height = static_cast<UINT>(h);
             td.MipLevels = 1; td.ArraySize = 1;
             td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
             td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
             D3D11_SUBRESOURCE_DATA init{bits, static_cast<UINT>(w) * 4u, 0};
-            ok = SUCCEEDED(device->CreateTexture2D(&td, &init, &overlay_tex)) &&
-                 SUCCEEDED(device->CreateShaderResourceView(overlay_tex.Get(), nullptr, &overlay_srv));
-            overlay_w = static_cast<u32>(w);
-            overlay_h = static_cast<u32>(h);
+            ok = SUCCEEDED(device->CreateTexture2D(&td, &init, &box.tex)) &&
+                 SUCCEEDED(device->CreateShaderResourceView(box.tex.Get(), nullptr, &box.srv));
+            box.w = static_cast<u32>(w);
+            box.h = static_cast<u32>(h);
             SelectObject(dc, old_bmp);
             DeleteObject(bmp);
         }
@@ -492,10 +538,31 @@ bool D3D11Renderer::initialize(HWND hwnd, u32 width, u32 height, std::string* er
 
 void D3D11Renderer::set_overlay_text(const std::wstring& text) {
 #ifdef _WIN32
-    if (!impl_ || text == impl_->overlay_text) return;
-    impl_->overlay_text = text;
-    impl_->overlay_srv.Reset(); // Rebuilt at the next present
-    impl_->overlay_tex.Reset();
+    if (impl_) impl_->notice.set(text); // Rebuilt at the next present
+#else
+    (void)text;
+#endif
+}
+
+void D3D11Renderer::set_overlay_picture(const std::wstring& text, const std::vector<u32>& pixels, u32 w, u32 h) {
+#ifdef _WIN32
+    if (!impl_) return;
+    impl_->notice.set(text);
+    if (pixels.size() == static_cast<std::size_t>(w) * h && w > 0 && h > 0) {
+        impl_->notice.image = pixels;
+        impl_->notice.img_w = w;
+        impl_->notice.img_h = h;
+        impl_->notice.srv.Reset(); // Rebuilt at the next present
+        impl_->notice.tex.Reset();
+    }
+#else
+    (void)text; (void)pixels; (void)w; (void)h;
+#endif
+}
+
+void D3D11Renderer::set_stats_text(const std::wstring& text) {
+#ifdef _WIN32
+    if (impl_) { impl_->stats.font_div = 45; impl_->stats.set(text); }
 #else
     (void)text;
 #endif
@@ -515,12 +582,32 @@ void D3D11Renderer::shutdown() {
     impl_->vram_srv.Reset();
     impl_->vram_tex.Reset();
     impl_->rtv.Reset();
+    // Everything made on this device goes with it (a new one is made after a lost device)
+    impl_->ps_overlay.Reset();
+    impl_->blend_premul.Reset();
+    for (Impl::TextBox* b : {&impl_->notice, &impl_->stats}) { b->srv.Reset(); b->tex.Reset(); }
     impl_->swapchain.Reset();
     impl_->context.Reset();
     impl_->device.Reset();
 #endif
     initialized_ = false;
+    device_lost_ = false;
 }
+
+#ifdef _WIN32
+// Present, noticing a lost device (driver updated or reset after a hang, card removed): drawing
+// stops until the host makes a new one (device_lost())
+void D3D11Renderer::present_frame(bool vsync) {
+    const HRESULT hr = impl_->swapchain->Present(vsync ? 1u : 0u, 0u);
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+        device_lost_ = true;
+        const HRESULT why = impl_->device ? impl_->device->GetDeviceRemovedReason() : hr;
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "0x%08lX (reason 0x%08lX)", static_cast<unsigned long>(hr), static_cast<unsigned long>(why));
+        lost_reason_ = buf;
+    }
+}
+#endif
 
 void D3D11Renderer::resize(u32 width, u32 height) {
 #ifdef _WIN32
@@ -542,13 +629,13 @@ void D3D11Renderer::resize(u32 width, u32 height) {
 
 void D3D11Renderer::present_vram(const PsxGpu& gpu, bool full_vram, float aspect, bool vsync) {
 #ifdef _WIN32
-    if (!initialized_ || !impl_->rtv) return;
+    if (!initialized_ || !impl_->rtv || device_lost_) return;
 
     if (!full_vram && !gpu.display_enabled()) {
         // The game switched the video output off (GP1 03h): a TV shows black
         const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
         impl_->context->ClearRenderTargetView(impl_->rtv.Get(), black);
-        impl_->swapchain->Present(vsync ? 1u : 0u, 0u);
+        present_frame(vsync);
         return;
     }
 
@@ -638,7 +725,7 @@ void D3D11Renderer::present_vram(const PsxGpu& gpu, bool full_vram, float aspect
         cb->use_hr         = use_hr ? (gpu_view ? 2u : 1u) : 0u;
         cb->hr_w           = PsxGpu::VRAM_WIDTH * std::max<u32>(1u, s);
         cb->hr_h           = PsxGpu::VRAM_HEIGHT * std::max<u32>(1u, s);
-        cb->pad0           = 0u;
+        cb->color_filter   = color_filter_;
         impl_->context->Unmap(impl_->cbuffer.Get(), 0);
     }
 
@@ -667,29 +754,38 @@ void D3D11Renderer::present_vram(const PsxGpu& gpu, bool full_vram, float aspect
 
     impl_->context->Draw(3, 0);
 
-    // Notice overlay at the bottom centre of the window (the game's gauges sit in the corners)
-    if (!impl_->overlay_text.empty() && impl_->ps_overlay && impl_->blend_premul) {
-        if (!impl_->overlay_srv || impl_->overlay_for_h != impl_->backbuf_h) impl_->build_overlay(impl_->backbuf_h);
-        if (impl_->overlay_srv) {
-            const float margin = std::floor(static_cast<float>(impl_->backbuf_h) * 0.03f);
-            D3D11_VIEWPORT ov{};
-            ov.TopLeftX = std::floor((static_cast<float>(impl_->backbuf_w) - static_cast<float>(impl_->overlay_w)) * 0.5f);
-            ov.TopLeftY = static_cast<float>(impl_->backbuf_h) - margin * 2.0f - static_cast<float>(impl_->overlay_h);
-            ov.Width    = static_cast<float>(impl_->overlay_w);
-            ov.Height   = static_cast<float>(impl_->overlay_h);
-            ov.MaxDepth = 1.0f;
-            impl_->context->RSSetViewports(1, &ov);
-            impl_->context->PSSetShader(impl_->ps_overlay.Get(), nullptr, 0);
-            ID3D11ShaderResourceView* ov_srv = impl_->overlay_srv.Get();
-            impl_->context->PSSetShaderResources(3, 1, &ov_srv);
-            const float bf[4] = {0, 0, 0, 0};
-            impl_->context->OMSetBlendState(impl_->blend_premul.Get(), bf, 0xFFFFFFFFu);
-            impl_->context->Draw(3, 0);
-            impl_->context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
-            ID3D11ShaderResourceView* null_ov = nullptr;
-            impl_->context->PSSetShaderResources(3, 1, &null_ov);
+    // Text boxes: notices at the bottom centre of the window (the game's gauges sit in the
+    // corners), the speed line in the top right corner
+    const auto draw_text = [&](Impl::TextBox& box, bool centred_bottom) {
+        if (box.text.empty() || !impl_->ps_overlay || !impl_->blend_premul) return;
+        if (!box.srv || box.for_h != impl_->backbuf_h) impl_->build_text(box, impl_->backbuf_h);
+        if (!box.srv) return;
+        const float margin = std::floor(static_cast<float>(impl_->backbuf_h) * 0.03f);
+        D3D11_VIEWPORT ov{};
+        if (centred_bottom) {
+            ov.TopLeftX = std::floor((static_cast<float>(impl_->backbuf_w) - static_cast<float>(box.w)) * 0.5f);
+            ov.TopLeftY = static_cast<float>(impl_->backbuf_h) - margin * 2.0f - static_cast<float>(box.h);
+        } else {
+            // Top right: the game's HP / MP gauges are in the top left corner
+            ov.TopLeftX = std::floor(static_cast<float>(impl_->backbuf_w) - static_cast<float>(box.w) - margin * 0.5f);
+            ov.TopLeftY = std::floor(margin * 0.5f);
         }
-    }
+        ov.Width    = static_cast<float>(box.w);
+        ov.Height   = static_cast<float>(box.h);
+        ov.MaxDepth = 1.0f;
+        impl_->context->RSSetViewports(1, &ov);
+        impl_->context->PSSetShader(impl_->ps_overlay.Get(), nullptr, 0);
+        ID3D11ShaderResourceView* ov_srv = box.srv.Get();
+        impl_->context->PSSetShaderResources(3, 1, &ov_srv);
+        const float bf[4] = {0, 0, 0, 0};
+        impl_->context->OMSetBlendState(impl_->blend_premul.Get(), bf, 0xFFFFFFFFu);
+        impl_->context->Draw(3, 0);
+        impl_->context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+        ID3D11ShaderResourceView* null_ov = nullptr;
+        impl_->context->PSSetShaderResources(3, 1, &null_ov);
+    };
+    draw_text(impl_->notice, true);
+    draw_text(impl_->stats, false);
 
     ID3D11ShaderResourceView* null_srvs[3] = {nullptr, nullptr, nullptr};
     impl_->context->PSSetShaderResources(0, 3, null_srvs);
@@ -722,7 +818,7 @@ void D3D11Renderer::present_vram(const PsxGpu& gpu, bool full_vram, float aspect
         }
         dump_path_.clear();
     }
-    impl_->swapchain->Present(vsync ? 1u : 0u, 0u);
+    present_frame(vsync);
 #else
     (void)gpu;
     (void)full_vram;

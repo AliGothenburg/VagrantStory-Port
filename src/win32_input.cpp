@@ -8,6 +8,7 @@
 #include <Xinput.h>
 #include <dinput.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cwchar>
@@ -66,6 +67,7 @@ struct Win32GamepadInput::Impl {
     std::array<bool, XUSER_MAX_COUNT> xi_connected{};
     std::array<ULONGLONG, XUSER_MAX_COUNT> xi_next_probe{};
     WORD rumble_left = 0, rumble_right = 0; // Last vibration sent
+    u32 rumble_strength = 100;              // Percent
 
     // Right stick of the last poll, [-1, 1], +y down; the most pushed controller wins
     float rx = 0.0f, ry = 0.0f;
@@ -275,8 +277,10 @@ void Win32GamepadInput::set_log(void (*fn)(const char*)) noexcept { impl_->log =
 
 void Win32GamepadInput::set_rumble(bool small_motor, u8 large_motor) {
     if (!impl_) return;
-    // XInput: left = heavy low-frequency motor (PS1 large), right = light high-frequency (PS1 small)
-    const WORD left = static_cast<WORD>(large_motor * 257u), right = small_motor ? WORD{40000} : WORD{0};
+    // XInput: left = heavy low-frequency motor (PS1 large), right = light high-frequency (PS1 small),
+    // both scaled by the strength setting
+    const u32 k = impl_->rumble_strength;
+    const WORD left = static_cast<WORD>(large_motor * 257u * k / 100u), right = small_motor ? static_cast<WORD>(40000u * k / 100u) : WORD{0};
     if (left == impl_->rumble_left && right == impl_->rumble_right) return;
     impl_->rumble_left  = left;
     impl_->rumble_right = right;
@@ -284,6 +288,10 @@ void Win32GamepadInput::set_rumble(bool small_motor, u8 large_motor) {
     for (DWORD slot = 0; slot < XUSER_MAX_COUNT; ++slot) {
         if (impl_->xi_connected[slot]) XInputSetState(slot, &v);
     }
+}
+
+void Win32GamepadInput::set_rumble_strength(int percent) noexcept {
+    if (impl_) impl_->rumble_strength = static_cast<u32>(std::clamp(percent, 0, 100));
 }
 
 } // namespace vsport
@@ -300,6 +308,7 @@ u16 Win32GamepadInput::poll() { return 0; }
 void Win32GamepadInput::right_stick(float& x, float& y) const noexcept { x = y = 0.0f; }
 void Win32GamepadInput::set_log(void (*)(const char*)) noexcept {}
 void Win32GamepadInput::set_rumble(bool, u8) {}
+void Win32GamepadInput::set_rumble_strength(int) noexcept {}
 } // namespace vsport
 
 #endif

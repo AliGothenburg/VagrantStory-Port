@@ -165,7 +165,10 @@ void PsxGpu::write_gp1(u32 word) {
             const bool changed = nx != disp_vram_x_ || ny != disp_vram_y_;
             disp_vram_x_ = nx;
             disp_vram_y_ = ny;
-            if (changed) interp_on_swap();
+            if (changed) {
+                ++display_swaps_;
+                interp_on_swap();
+            }
             break;
         }
         case 0x07: { // Vertical Display Range on Screen (Y1..Y2)
@@ -549,6 +552,19 @@ void PsxGpu::flush_hr() {
         o.perspective    = persp_tex_;
         o.soft_rim       = rim_mode_ == RimLight::Soft;
         hr_->set_options(o);
+        if (black_sides_pending_) {
+            // The picture was rebuilt from the native one (state loaded), where the 2D layer has
+            // its 4:3 width: beside the narrowed layer it would stay on screens the game does not
+            // redraw there (load screen). Done here, at the first drawing, because a state loaded
+            // at start-up comes before the host sets the widening up.
+            black_sides_pending_ = false;
+            if (hud_squash_on()) {
+                black_beside_2d_layer(static_cast<s32>(disp_vram_x_), static_cast<s32>(disp_vram_y_),
+                                      static_cast<s32>(disp_vram_x_ + disp_width_) - 1,
+                                      static_cast<s32>(disp_vram_y_ + disp_height_) - 1);
+                black_beside_2d_layer(clip_x1_, clip_y1_, clip_x2_, clip_y2_);
+            }
+        }
         if (hud_squash_on()) squash_flat_prims();
         hr_->draw(hr_batch_, batch_y1_, batch_y2_, vram_.data());
         if (interp_on_) {
@@ -691,6 +707,26 @@ void PsxGpu::squash_flat_prims() {
     hr_batch_.swap(out);
     hr_batch_offs_.swap(out_offs);
 }
+void PsxGpu::black_beside_2d_layer(s32 x1, s32 y1, s32 x2, s32 y2) {
+    if (!hr_ || hr_scale_ <= 1u || x2 <= x1 || y2 < y1) return;
+    const float k = hud_squash_;
+    const float ax = static_cast<float>(x1 + x2 + 1) * 0.5f;
+    const s32 in1 = static_cast<s32>(std::ceil(ax + (static_cast<float>(x1) - ax) * k));
+    const s32 in2 = static_cast<s32>(std::floor(ax + (static_cast<float>(x2 + 1) - ax) * k)) - 1;
+    std::vector<HrPrim> batch;
+    const auto strip = [&](s32 from, s32 to) {
+        if (to < from) return;
+        HrPrim p;
+        p.is_rect = true;
+        p.rx = from; p.ry = y1; p.rw = to - from + 1; p.rh = y2 - y1 + 1;
+        p.cx1 = x1; p.cy1 = y1; p.cx2 = x2; p.cy2 = y2;
+        batch.push_back(p);
+    };
+    strip(x1, in1 - 1);
+    strip(in2 + 1, x2);
+    if (!batch.empty()) hr_->draw(batch, y1, y2, vram_.data());
+}
+
 void PsxGpu::set_internal_scale(u32 scale) {
     scale = std::clamp<u32>(scale, 1u, MAX_INTERNAL_SCALE);
     if (scale == hr_scale_ && (scale == 1u || hr_)) return;

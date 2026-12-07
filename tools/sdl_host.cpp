@@ -33,19 +33,24 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iostream>
 #include <iterator>
 #include <map>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
+#ifndef _WIN32
+#include <termios.h>
+#include <unistd.h>
+#endif
 
 using namespace vsport;
 namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const char* VERSION = "0.4.0";
+constexpr const char* VERSION = "0.4.1";
 
 // ---------------------------------------------------------------------------------------------
 // Log: VagrantStory.log in the data folder, plus SDL_Log (console / Android logcat)
@@ -454,12 +459,14 @@ struct Gamepads {
             if (gx * gx + gy * gy > x * x + y * y) { x = gx; y = gy; }
         }
     }
-    void rumble(bool small_motor, u8 large) {
+    void rumble(bool small_motor, u8 large, int strength) {
         const int s = small_motor ? 1 : 0, l = large;
         if (s == last_small && l == last_large) return;
         last_small = s;
         last_large = l;
-        for (SDL_Gamepad* g : pads) SDL_RumbleGamepad(g, static_cast<Uint16>(l * 257), small_motor ? 0xFFFF : 0, (s || l) ? 5000 : 0);
+        const int k = std::clamp(strength, 0, 100);
+        for (SDL_Gamepad* g : pads)
+            SDL_RumbleGamepad(g, static_cast<Uint16>(l * 257 * k / 100), small_motor ? static_cast<Uint16>(0xFFFF * k / 100) : 0, (s || l) ? 5000 : 0);
     }
     void close() {
         for (SDL_Gamepad* g : pads) {
@@ -548,7 +555,7 @@ struct Video {
     }
 
     // Copies the game's display area into the texture (upscaled picture when there is one)
-    void upload(PsxGpu& gpu, int filter) {
+    void upload(PsxGpu& gpu, int filter, int color_filter) {
         have_picture = false;
         if (!gpu.display_enabled() || gpu.display_width() == 0 || gpu.display_height() == 0) return;
         const u32 s = gpu.internal_scale();
@@ -564,8 +571,11 @@ struct Video {
                 int pitch = 0;
                 if (!SDL_LockTexture(tex, nullptr, &px, &pitch)) return;
                 for (u32 y = 0; y < h; ++y) {
-                    std::memcpy(static_cast<u8*>(px) + static_cast<std::size_t>(y) * static_cast<std::size_t>(pitch),
-                                hr.data() + static_cast<std::size_t>((y0 + y) % hh) * hw + x0, w * 4u);
+                    u8* row = static_cast<u8*>(px) + static_cast<std::size_t>(y) * static_cast<std::size_t>(pitch);
+                    std::memcpy(row, hr.data() + static_cast<std::size_t>((y0 + y) % hh) * hw + x0, w * 4u);
+                    if (color_filter != 0) {
+                        for (u32 x = 0; x < w; ++x) apply_color_filter(color_filter, row[x * 4u], row[x * 4u + 1u], row[x * 4u + 2u]); // R G B X
+                    }
                 }
                 SDL_UnlockTexture(tex);
                 have_picture = true;
@@ -575,6 +585,13 @@ struct Video {
         u32 fw = 0, fh = 0;
         gpu.export_bgra8888(frame, fw, fh, false); // 0xFFRRGGBB
         if (fw == 0 || fh == 0 || !ensure(static_cast<int>(fw), static_cast<int>(fh), SDL_PIXELFORMAT_ARGB8888, filter)) return;
+        if (color_filter != 0) {
+            for (u32& p : frame) {
+                u8 r = static_cast<u8>(p >> 16), g = static_cast<u8>(p >> 8), b = static_cast<u8>(p);
+                apply_color_filter(color_filter, r, g, b);
+                p = (p & 0xFF000000u) | (static_cast<u32>(r) << 16) | (static_cast<u32>(g) << 8) | b;
+            }
+        }
         SDL_UpdateTexture(tex, nullptr, frame.data(), static_cast<int>(fw * 4u));
         have_picture = true;
     }
@@ -903,11 +920,15 @@ struct App {
     int scale_arg = 0;
 
     bool quit = false;
+    std::string ra_login_user; // --ra-login USER
+    bool ra_logout = false;    // --ra-logout
     std::string notice;
     u64 notice_until = 0;
 
     void show_notice(const std::string& t, u64 ms = 2500) {
         notice = t;
+        // The on-screen font draws one line: a second line (achievement description) follows a dash
+        for (std::size_t p = notice.find('\n'); p != std::string::npos; p = notice.find('\n', p)) notice.replace(p, 1, " - ");
         notice_until = SDL_GetTicks() + ms;
     }
     void save_settings() const { launcher::save_settings(launcher::settings_path(), settings); }
@@ -1355,11 +1376,11 @@ App::GameEnd App::run_game() {
     const auto pause_items = [&]() {
         std::vector<MenuItem> it;
         it.push_back({txt("Continue", "Devam et"), nullptr, [&](int) { close_menu(); }});
-        it.push_back({"Durumu kaydet", [&] { return "yuva " + std::to_string(slot); }, nullptr});
+        it.push_back({txt("Save state", "Durumu kaydet"), [&] { return txt("slot ", "yuva ") + std::to_string(slot); }, nullptr});
         it.back().act = [&](int dir) {
             if (dir == 0 || dir == 1) { request(OP_SAVE); close_menu(); }
         };
-        it.push_back({"Durumu yukle", [&] { return "yuva " + std::to_string(slot); }, nullptr});
+        it.push_back({txt("Load state", "Durumu yukle"), [&] { return txt("slot ", "yuva ") + std::to_string(slot); }, nullptr});
         it.back().act = [&](int dir) {
             if (dir == 0 || dir == 1) { request(OP_LOAD); close_menu(); }
         };
@@ -1373,6 +1394,12 @@ App::GameEnd App::run_game() {
                           settings.filter = settings.filter == 0 ? 1 : 0;
                           video.set_filter(settings.filter);
                       }});
+        it.push_back({txt("Colour filter", "Renk filtresi"), [&] {
+                          static const char* const EN[] = {"Off", "Protanopia", "Deuteranopia", "Tritanopia"};
+                          static const char* const TR[] = {"Kapali", "Protanopi", "Doteranopi", "Tritanopi"};
+                          const int f = std::clamp(settings.color_filter, 0, COLOR_FILTER_COUNT - 1);
+                          return std::string(txt(EN[f], TR[f]));
+                      }, [&](int dir) { settings.color_filter = (settings.color_filter + (dir < 0 ? COLOR_FILTER_COUNT - 1 : 1)) % COLOR_FILTER_COUNT; }});
         it.push_back({txt("Internal resolution", "Ic cozunurluk"), [&] { return std::to_string(scale_choice) + "x"; }, [&](int dir) {
                           scale_choice = std::clamp(scale_choice + (dir < 0 ? -1 : 1), 1, max_scale);
                           settings.internal_scale = scale_choice;
@@ -1426,7 +1453,7 @@ App::GameEnd App::run_game() {
     const auto render = [&](u32 shown_vb) {
         const Draw d = video.draw();
         apply_widening(d);
-        video.upload(rt.gpu(), settings.filter);
+        video.upload(rt.gpu(), settings.filter, settings.color_filter);
         SDL_SetRenderDrawColor(video.renderer, 0, 0, 0, 255);
         SDL_RenderClear(video.renderer);
         if (video.have_picture) {
@@ -1573,7 +1600,7 @@ App::GameEnd App::run_game() {
             rt.set_pad_buttons(static_cast<u16>(~pressed));
             cheats.apply(rt);
             if (settings.free_camera) free_cam.apply(rt, cam_x, cam_y, rt.video_60hz() ? 60u : 50u);
-            if (settings.rumble && !hidden) gamepads.rumble(rt.pad_motor_small(), rt.pad_motor_large());
+            if (settings.rumble && !hidden) gamepads.rumble(rt.pad_motor_small(), rt.pad_motor_large(), settings.rumble_strength);
             if (runahead == 0) audio.pump(rt.spu());
             achievements.do_frame();
             if (runahead > 0) return;
@@ -1595,7 +1622,7 @@ App::GameEnd App::run_game() {
 
     rt.set_vblank_callback(present_and_pump);
     menu_open = test_menu;
-    if (!load_state_arg.empty()) load_state_file(load_state_arg, "Test durumu");
+    if (!load_state_arg.empty()) load_state_file(load_state_arg, txt("Test state", "Test durumu"));
     else if (autosave_on && fs::exists(state_file(0))) load_state_file(state_file(0), txt("Continue where you left off", "Kaldiginiz yerden devam"));
     host_log("Emulation started");
 
@@ -1651,7 +1678,7 @@ App::GameEnd App::run_game() {
         last_error = txt("The game stopped (emulation error). Details: VagrantStory.log", "Oyun durdu (emulasyon hatasi). Ayrinti: VagrantStory.log");
         end = GameEnd::Error;
     }
-    gamepads.rumble(false, 0);
+    gamepads.rumble(false, 0, 100);
     if (achievements.active()) achievements.shutdown();
     rt.set_vblank_callback(nullptr);
     return end;
@@ -1683,6 +1710,27 @@ fs::path find_data_dir() {
 #endif
 }
 
+// One line from the terminal without showing what is typed (a password)
+std::string read_password_line() {
+    std::string s;
+#ifndef _WIN32
+    termios old{};
+    const bool tty = tcgetattr(STDIN_FILENO, &old) == 0;
+    if (tty) {
+        termios quiet = old;
+        quiet.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+        tcsetattr(STDIN_FILENO, TCSANOW, &quiet);
+    }
+    std::getline(std::cin, s);
+    if (tty) tcsetattr(STDIN_FILENO, TCSANOW, &old);
+    std::printf("\n");
+#else
+    std::getline(std::cin, s);
+#endif
+    if (!s.empty() && s.back() == '\r') s.pop_back();
+    return s;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1704,6 +1752,10 @@ int main(int argc, char** argv) {
             app.cover_arg = path_from_utf8(argv[++i]); // Test: write the shortcut picture and quit
         } else if (a == "--cover-in-background" && i + 1 < argc) {
             app.cover_bg_arg = path_from_utf8(argv[++i]); // Test: same, next to the running game
+        } else if (a == "--ra-login" && i + 1 < argc) {
+            app.ra_login_user = argv[++i]; // RetroAchievements sign-in from a terminal (password asked, not stored)
+        } else if (a == "--ra-logout") {
+            app.ra_logout = true;
         } else if (a == "--version") {
             std::printf("Vagrant Story Native Port %s (SDL %d.%d.%d)\n", VERSION, SDL_MAJOR_VERSION, SDL_MINOR_VERSION, SDL_MICRO_VERSION);
             return 0;
@@ -1736,6 +1788,31 @@ int main(int argc, char** argv) {
         app.have_ini = fs::exists(launcher::settings_path(), ec);
     }
     app.settings = launcher::load_settings(launcher::settings_path());
+    if (!app.ra_login_user.empty() || app.ra_logout) {
+        // RetroAchievements from a terminal (Linux / Steam Deck desktop mode): the token from the
+        // server goes into the ini, the password is never stored
+        if (app.ra_logout) {
+            app.settings.ra_token.clear();
+            app.settings.ra_enabled = false;
+            app.save_settings();
+            std::printf("%s\n", txt("Signed out of RetroAchievements.", "RetroAchievements oturumu kapatildi."));
+            return 0;
+        }
+        std::printf("%s", txt("RetroAchievements password: ", "RetroAchievements sifresi: "));
+        std::fflush(stdout);
+        const std::string pass = read_password_line();
+        std::string token, display, error;
+        if (pass.empty() || !ra::login_with_password(app.ra_login_user, pass, token, display, error)) {
+            std::printf("%s%s\n", txt("Sign-in failed: ", "Giris basarisiz: "), pass.empty() ? txt("no password", "sifre yok") : error.c_str());
+            return 1;
+        }
+        app.settings.ra_user = app.ra_login_user;
+        app.settings.ra_token = token;
+        app.settings.ra_enabled = true;
+        app.save_settings();
+        std::printf("%s%s\n", txt("Signed in: ", "Giris yapildi: "), display.c_str());
+        return 0;
+    }
     if (!app.have_ini) {
         // First start: defaults that suit the device (the processor draws the picture)
 #ifdef SDL_PLATFORM_ANDROID

@@ -4,6 +4,7 @@
 #include "vsport/types.hpp"
 
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -32,6 +33,11 @@ public:
     void shutdown();
 
     [[nodiscard]] bool is_initialized() const noexcept { return initialized_; }
+    // The graphics card device was lost (driver update / reset after a hang): nothing is drawn
+    // until the host calls shutdown() and initialize() again. lost_reason(): codes for the log.
+    [[nodiscard]] bool device_lost() const noexcept { return device_lost_; }
+    [[nodiscard]] const std::string& lost_reason() const noexcept { return lost_reason_; }
+    void simulate_device_lost() noexcept { device_lost_ = true; lost_reason_ = "simulated (test)"; } // Diagnostics
 
     void resize(u32 width, u32 height);
     // aspect: picture width / height (4:3 = 1.333...); 0 = stretch to fill the whole window
@@ -54,6 +60,12 @@ public:
     void request_backbuffer_dump(const std::string& path) { dump_path_ = path; }
     // Short message drawn over the picture at the bottom centre (also in fullscreen); empty = none
     void set_overlay_text(const std::wstring& text);
+    // The same with a picture above the text (0xFFRRGGBB pixels, w x h); set_overlay_text drops it
+    void set_overlay_picture(const std::wstring& text, const std::vector<u32>& pixels, u32 w, u32 h);
+    // Small speed line in the top right corner (empty = hidden)
+    void set_stats_text(const std::wstring& text);
+    // Colour blindness filter over the whole picture (vsport/color_filter.hpp; 0 = off)
+    void set_color_filter(int filter) noexcept { color_filter_ = static_cast<u32>(filter < 0 || filter > 3 ? 0 : filter); }
 
 private:
     struct Impl;
@@ -61,6 +73,12 @@ private:
     bool initialized_              = false;
     UpscaleShaderMode shader_mode_ = UpscaleShaderMode::SharpPixel;
     bool integer_scaling_          = false;
+    u32 color_filter_              = 0;
+    bool device_lost_              = false;
+    std::string lost_reason_;
+#ifdef _WIN32
+    void present_frame(bool vsync);
+#endif
     std::string adapter_name_;
     std::string dump_path_;
 };

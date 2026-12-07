@@ -109,6 +109,8 @@ public:
     // The in-between picture of the display area as a PPM (diagnostics)
     bool dump_interpolated_ppm(const std::filesystem::path& path);
     [[nodiscard]] u64 interp_shown() const noexcept { return interp_count_; }
+    // New pictures the game has shown (display start moved to the other buffer): its own frame rate
+    [[nodiscard]] u64 display_swaps() const noexcept { return display_swaps_; }
     [[nodiscard]] u64 interp_skipped() const noexcept { return interp_skipped_; }
     // Texture replacement packs / texture dumps in the upscaled picture (null = off)
     void set_texture_replacer(TextureReplacer* r) noexcept { texrep_ = r; }
@@ -186,6 +188,10 @@ private:
     float hud_squash_ = 1.0f;
     [[nodiscard]] bool hud_squash_on() const noexcept { return hud_squash_ < 0.999f && pgxp_ && pgxp_->enabled() && hr_scale_ > 1u; }
     void squash_flat_prims(); // Applies hud_squash_ to the queued batch (flush_hr)
+    // Makes the upscaled picture black beside where the narrowed 2D layer of this area goes
+    // (native inclusive rectangle), after it was rebuilt from the native picture
+    void black_beside_2d_layer(s32 x1, s32 y1, s32 x2, s32 y2);
+    bool black_sides_pending_ = false; // Upscaled picture rebuilt from the native one (state loaded)
     std::unordered_map<u64, std::size_t> rim_pending_; // Queued rim copies waiting for their normal polygon
     float rim_dx_ = 1.0f, rim_dy_ = -1.0f;             // Shift of the last matched rim pair (native px)
     std::vector<HrPrim> hr_batch_;
@@ -195,6 +201,7 @@ private:
     float snap_rim_dx_ = 1.0f, snap_rim_dy_ = -1.0f; // Runahead copy of rim_dx_ / rim_dy_
     RecFrame rec_cur_, rec_prev_;
     u32 vb_count_ = 0, last_swap_vb_ = 0, alt_end_vb_ = 0;
+    u64 display_swaps_ = 0;
     bool alt_shown_ = false;
     u64 interp_count_ = 0, interp_skipped_ = 0;
     s32 batch_x1_ = 0, batch_y1_ = 0, batch_x2_ = -1, batch_y2_ = -1; // Union of queued drawing areas

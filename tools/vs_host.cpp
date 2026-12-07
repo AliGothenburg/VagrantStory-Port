@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -195,6 +196,51 @@ void start_exit_watchdog() {
     }, nullptr, 0, nullptr));
 }
 
+// LiveSplit auto splitters (tools/livesplit/VagrantStoryPort.asl) find this block by scanning the
+// exe for its magic text, then read the PS1 RAM through `ram`. Layout is fixed (version 1):
+//   +0 "VSPORT-LSPLIT-1\0"  +16 u64 RAM address  +24 u32 RAM size  +28 u32 version  +32 disc id
+struct LiveSplitInfo {
+    char magic[16];
+    u64 ram;
+    u32 ram_size;
+    u32 version;
+    char disc[16];
+};
+extern "C" volatile LiveSplitInfo g_livesplit;
+volatile LiveSplitInfo g_livesplit = {"VSPORT-LSPLIT-1", 0, 0, 1, ""};
+
+// Save state pictures: a small 32-bit BMP next to each state file (0xFFRRGGBB pixels, top-down)
+bool write_thumb_bmp(const std::filesystem::path& path, const std::vector<u32>& px, u32 w, u32 h) {
+    if (px.size() != static_cast<std::size_t>(w) * h || w == 0 || h == 0) return false;
+    BITMAPFILEHEADER fh{};
+    BITMAPINFOHEADER ih{};
+    ih.biSize = sizeof(ih);
+    ih.biWidth = static_cast<LONG>(w);
+    ih.biHeight = -static_cast<LONG>(h);
+    ih.biPlanes = 1;
+    ih.biBitCount = 32;
+    fh.bfType = 0x4D42; // "BM"
+    fh.bfOffBits = sizeof(fh) + sizeof(ih);
+    fh.bfSize = fh.bfOffBits + static_cast<DWORD>(px.size() * 4u);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(&fh), sizeof(fh));
+    out.write(reinterpret_cast<const char*>(&ih), sizeof(ih));
+    out.write(reinterpret_cast<const char*>(px.data()), static_cast<std::streamsize>(px.size() * 4u));
+    return static_cast<bool>(out);
+}
+bool read_thumb_bmp(const std::filesystem::path& path, std::vector<u32>& px, u32& w, u32& h) {
+    std::ifstream in(path, std::ios::binary);
+    BITMAPFILEHEADER fh{};
+    BITMAPINFOHEADER ih{};
+    if (!in.read(reinterpret_cast<char*>(&fh), sizeof(fh)) || !in.read(reinterpret_cast<char*>(&ih), sizeof(ih))) return false;
+    if (fh.bfType != 0x4D42 || ih.biBitCount != 32 || ih.biHeight >= 0 || ih.biWidth <= 0 || ih.biWidth > 1024 || -ih.biHeight > 1024) return false;
+    w = static_cast<u32>(ih.biWidth);
+    h = static_cast<u32>(-ih.biHeight);
+    px.assign(static_cast<std::size_t>(w) * h, 0u);
+    in.seekg(fh.bfOffBits);
+    return static_cast<bool>(in.read(reinterpret_cast<char*>(px.data()), static_cast<std::streamsize>(px.size() * 4u)));
+}
+
 struct Win32HostState {
     PsxRuntime* rt          = nullptr;
     CpuContext* ctx         = nullptr;
@@ -202,6 +248,7 @@ struct Win32HostState {
     Win32AudioOut* audio    = nullptr;
     bool self_demo          = false;
     bool show_full_vram     = false;
+    bool show_stats         = false; // F9: speed line in the top right corner
     bool widescreen         = false; // Widen the 3D view to the picture aspect (GTE hack)
     int aspect              = 0;     // Index into launcher::ASPECT_VALUES
     float demo_angle        = 0.0f;
@@ -257,6 +304,32 @@ struct Win32HostState {
             d3d->set_overlay_text(w);
         }
     }
+    // F6: the chosen slot with the picture saved with it and when it was saved
+    std::filesystem::path state_dir;
+    void show_slot(HWND hwnd) {
+        const auto vss = state_dir / ("VagrantStory_durum" + std::to_string(state_slot) + ".vss");
+        std::string line2 = txt("empty", "boş");
+        std::error_code ec;
+        const auto when = std::filesystem::last_write_time(vss, ec);
+        if (!ec) {
+            const auto sys = std::chrono::clock_cast<std::chrono::system_clock>(when);
+            const std::time_t t = std::chrono::system_clock::to_time_t(sys);
+            std::tm tmv{};
+            localtime_s(&tmv, &t);
+            char buf[32];
+            std::strftime(buf, sizeof(buf), "%d.%m.%Y %H:%M", &tmv);
+            line2 = buf;
+        }
+        show_notice(hwnd, txt("State slot ", "Durum yuvası ") + std::to_string(state_slot) + "\n" + line2);
+        std::vector<u32> px;
+        u32 w = 0, h = 0;
+        if (!ec && d3d && d3d->is_initialized() && read_thumb_bmp(std::filesystem::path(vss).replace_extension(".bmp"), px, w, h)) {
+            const std::string text = notice;
+            std::wstring wt(static_cast<std::size_t>(MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0)), L'\0');
+            if (!wt.empty()) { MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, wt.data(), static_cast<int>(wt.size())); wt.pop_back(); }
+            d3d->set_overlay_picture(wt, px, w, h);
+        }
+    }
     WINDOWPLACEMENT windowed_placement{sizeof(WINDOWPLACEMENT)};
 
     // Borderless fullscreen on the window's current monitor (F11 / Alt+Enter)
@@ -289,7 +362,8 @@ struct Win32HostState {
         const char* sound   = (audio && audio->is_open()) ? (audio->is_muted() ? txt("Muted", "Sessiz") : "44.1kHz ADPCM")
                                                           : txt("Off", "Kapalı");
         if (!notice.empty() && GetTickCount64() < notice_until) {
-            const std::string t = "Vagrant Story - " + notice; // UTF-8 (achievement names, Turkish letters)
+            std::string t = "Vagrant Story - " + notice; // UTF-8 (achievement names, Turkish letters)
+            for (std::size_t p = t.find('\n'); p != std::string::npos; p = t.find('\n', p)) t.replace(p, 1, " - "); // One line in the title
             std::wstring w(static_cast<std::size_t>(MultiByteToWideChar(CP_UTF8, 0, t.c_str(), -1, nullptr, 0)), L'\0');
             if (!w.empty()) MultiByteToWideChar(CP_UTF8, 0, t.c_str(), -1, w.data(), static_cast<int>(w.size()));
             SetWindowTextW(hwnd, w.c_str());
@@ -386,10 +460,13 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 st->rt->request_break();
             } else if (st && wparam == VK_F6) {
                 st->state_slot = st->state_slot % 5 + 1;
-                st->show_notice(hwnd, txt("State slot ", "Durum yuvası ") + std::to_string(st->state_slot));
+                st->show_slot(hwnd);
+            } else if (st && wparam == VK_F9) {
+                st->show_stats = !st->show_stats;
+                if (!st->show_stats && st->d3d && st->d3d->is_initialized()) st->d3d->set_stats_text(L"");
             } else if (st && wparam == VK_F12) {
                 st->rt->gpu().dump_ppm("vram_snapshot.ppm", true);
-                std::cout << "[vs_host] VRAM goruntusu kaydedildi: vram_snapshot.ppm\n";
+                std::cout << "[vs_host] VRAM picture saved: vram_snapshot.ppm\n";
             }
             break;
         case WM_CLOSE:
@@ -449,7 +526,7 @@ int main(int argc, char** argv) {
     std::string adapter_name;  // --adapter NAME: graphics card (empty = settings / automatic)
     bool have_adapter = false;
     bool hidden_window = false; // --hidden
-    int aspect_flag = -1;       // --aspect N: picture aspect index (4 = 16:9), -1 = from settings
+    int aspect_flag = -1;       // --aspect N: picture aspect index (4 = 16:9, 5 = 21:9, 6 = 32:9, 7 = fill), -1 = from settings
     int widescreen_flag = -1;   // --widescreen 0/1: widen the 3D view (Shift+F3), -1 = from settings
     bool no_throttle = false;   // --no-throttle
     std::string window_dump_path; // --window-dump FILE N
@@ -462,6 +539,10 @@ int main(int argc, char** argv) {
     u32 internal_scale = 0; // --scale N (0 = from settings / native)
     std::filesystem::path texdump_dir, texpack_dir; // --texdump DIR / --texpack DIR
     int interp_flag = -1;                           // --interp 0/1: frame interpolation (-1 = from settings)
+    bool show_fps_flag = false;                     // --show-fps: speed line (as F9)
+    int show_slot_flag = 0;                         // --show-slot N: the F6 slot notice at start (diagnostics)
+    u32 simulate_lost_vb = 0;                       // --simulate-device-lost N: act as if the device was lost at vblank N
+    int color_filter_flag = -1;                     // --color-filter 0..3 (-1 = from settings)
     int runahead_flag = -1;                         // --runahead N: vblanks run ahead (-1 = from settings)
     int pal60_flag = -1;                            // --pal60 0/1: PAL disc at 60 Hz (-1 = from settings)
     std::filesystem::path interp_dump_dir;          // --dump-interp DIR FROM: pictures around vblank FROM (headless)
@@ -532,6 +613,14 @@ int main(int argc, char** argv) {
             pal60_flag = std::atoi(argv[++i]) != 0 ? 1 : 0;
         } else if (arg == "--runahead" && i + 1 < argc) {
             runahead_flag = std::clamp(std::atoi(argv[++i]), 0, 3);
+        } else if (arg == "--show-fps") {
+            show_fps_flag = true;
+        } else if (arg == "--simulate-device-lost" && i + 1 < argc) {
+            simulate_lost_vb = static_cast<u32>(std::atoi(argv[++i]));
+        } else if (arg == "--show-slot" && i + 1 < argc) {
+            show_slot_flag = std::clamp(std::atoi(argv[++i]), 1, 5);
+        } else if (arg == "--color-filter" && i + 1 < argc) {
+            color_filter_flag = std::clamp(std::atoi(argv[++i]), 0, COLOR_FILTER_COUNT - 1);
         } else if (arg == "--interp" && i + 1 < argc) {
             interp_flag = std::atoi(argv[++i]) != 0 ? 1 : 0;
         } else if (arg == "--dump-interp" && i + 1 < argc) {
@@ -848,6 +937,12 @@ int main(int argc, char** argv) {
         }
         std::fflush(stdout);
         rt.attach_disc(&disc);
+#ifdef _WIN32
+        // LiveSplit: where the PS1 RAM is and which disc runs (see g_livesplit)
+        g_livesplit.ram      = reinterpret_cast<u64>(rt.ram_span().data());
+        g_livesplit.ram_size = static_cast<u32>(rt.ram_span().size());
+        std::snprintf(const_cast<char*>(g_livesplit.disc), sizeof(g_livesplit.disc), "%s", disc.volume_id().c_str());
+#endif
 
         // Memory card 1: --memcard, else the settings / default saves\VagrantStory_kart1.mcr
         if (memcard_path.empty()) {
@@ -1105,7 +1200,9 @@ int main(int argc, char** argv) {
             if (use_settings) {
                 d3d.set_shader_mode(static_cast<UpscaleShaderMode>(settings.filter));
                 d3d.set_integer_scaling(settings.integer_scale);
+                d3d.set_color_filter(settings.color_filter);
             }
+            if (color_filter_flag >= 0) d3d.set_color_filter(color_filter_flag);
             // Default: graphics card (settings "renderer" 0); --gpu-hr / --cpu-hr override
             const bool want_gpu = gpu_hr == 1 || (gpu_hr < 0 && (!use_settings || settings.renderer == 0));
             if (!want_gpu && rt.gpu().internal_scale() > 6u) {
@@ -1136,13 +1233,16 @@ int main(int argc, char** argv) {
     std::fflush(stdout);
     if (use_settings) {
         gamepad.set_button_map(settings.pad_map);
+        gamepad.set_rumble_strength(settings.rumble_strength);
         audio.set_muted(settings.muted);
         audio.set_volume(static_cast<u32>(settings.volume));
+        host_state.show_stats = settings.show_fps;
         if (settings.fullscreen) {
             host_state.toggle_fullscreen(hwnd);
             host_log("Fullscreen");
         }
     }
+    if (show_fps_flag) host_state.show_stats = true;
     if (hidden_window) audio.set_muted(true); // Test window: silent, also with settings
     host_state.update_window_title(hwnd);
 
@@ -1210,6 +1310,12 @@ int main(int argc, char** argv) {
     bool snapshot_due = false, rewinding = false, test_save_due = false;
     const std::filesystem::path state_dir =
         (memcard_path.empty() ? launcher::default_memcard_path() : std::filesystem::path(memcard_path)).parent_path();
+    host_state.state_dir = state_dir;
+    if (show_slot_flag > 0) {
+        host_state.state_slot = show_slot_flag;
+        host_state.show_slot(hwnd);
+        host_state.notice_until = GetTickCount64() + 600000; // Stays for the test picture
+    }
     const auto state_file = [&](int slot) {
         return state_dir / (slot == 0 ? std::string("VagrantStory_devam.vss") : "VagrantStory_durum" + std::to_string(slot) + ".vss");
     };
@@ -1221,6 +1327,29 @@ int main(int argc, char** argv) {
         out.write(reinterpret_cast<const char*>(st.data()), static_cast<std::streamsize>(st.size()));
         const bool ok = static_cast<bool>(out);
         host_log("State %s: %s (%zu bytes)", path.filename().string().c_str(), ok ? "saved" : "NOT SAVED", st.size());
+        if (ok) {
+            // A small picture of the moment (half the native picture) for the F6 slot notice
+            std::vector<u32> full, half;
+            u32 fw = 0, fh = 0;
+            rt.gpu().export_bgra8888(full, fw, fh, false);
+            if (fw >= 2 && fh >= 2) {
+                const u32 hw = fw / 2, hh = fh / 2;
+                half.resize(static_cast<std::size_t>(hw) * hh);
+                for (u32 y = 0; y < hh; ++y) {
+                    for (u32 x = 0; x < hw; ++x) {
+                        const u32 a = full[(2 * y) * fw + 2 * x], b = full[(2 * y) * fw + 2 * x + 1];
+                        const u32 c = full[(2 * y + 1) * fw + 2 * x], d = full[(2 * y + 1) * fw + 2 * x + 1];
+                        u32 o = 0xFF000000u;
+                        for (int sh = 0; sh <= 16; sh += 8) {
+                            const u32 s = ((a >> sh) & 0xFFu) + ((b >> sh) & 0xFFu) + ((c >> sh) & 0xFFu) + ((d >> sh) & 0xFFu);
+                            o |= ((s + 2u) / 4u) << sh;
+                        }
+                        half[static_cast<std::size_t>(y) * hw + x] = o;
+                    }
+                }
+                write_thumb_bmp(std::filesystem::path(path).replace_extension(".bmp"), half, hw, hh);
+            }
+        }
         host_state.show_notice(hwnd, what + (ok ? txt(" saved", " kaydedildi") : txt(" NOT SAVED", " KAYDEDİLEMEDİ")));
         return ok;
     };
@@ -1354,6 +1483,29 @@ int main(int argc, char** argv) {
                 PostQuitMessage(0);
                 window_dump_path.clear();
             }
+            if (simulate_lost_vb != 0 && rt.vblank_count() >= simulate_lost_vb) {
+                simulate_lost_vb = 0;
+                d3d.simulate_device_lost();
+            }
+            if (d3d.device_lost()) {
+                // Graphics card lost (driver updated or reset after a hang): a new device for the
+                // window, the upscaled picture rebuilt from the native one. The game keeps running.
+                host_log("Direct3D 11: device lost %s, starting it again", d3d.lost_reason().c_str());
+                const bool had_gpu_hr = rt.gpu().hr_backend() && rt.gpu().hr_backend()->gpu_picture_view();
+                if (had_gpu_hr) rt.gpu().set_hr_backend(make_software_hr_backend()); // Drop the old device's picture
+                d3d.shutdown();
+                RECT client{};
+                GetClientRect(hwnd, &client);
+                std::string d3d_err;
+                if (d3d.initialize(hwnd, static_cast<u32>(std::max<LONG>(client.right, 1)), static_cast<u32>(std::max<LONG>(client.bottom, 1)), &d3d_err)) {
+                    if (had_gpu_hr) use_gpu_hr(d3d.device_handle());
+                    host_log("Direct3D 11: started again (%s), upscaled picture %s", d3d.adapter_name().c_str(),
+                             rt.gpu().hr_backend() && rt.gpu().hr_backend()->gpu_picture_view() ? "on the graphics card" : "on the processor");
+                    host_state.show_notice(hwnd, txt("Graphics card was reset; picture restored", "Ekran kartı sıfırlandı; görüntü geri geldi"), 4000);
+                } else {
+                    host_log("Direct3D 11: could not start again (%s), GDI", d3d_err.c_str());
+                }
+            }
         } else {
             u32 fw = 0, fh = 0;
             rt.gpu().export_bgra8888(frame_bgra, fw, fh, host_state.show_full_vram);
@@ -1396,13 +1548,38 @@ int main(int argc, char** argv) {
             if (sec >= 10.0) {
                 if (spd_lines < 60 && !hidden_window) {
                     ++spd_lines;
-                    host_log("Speed: %.1f frames/s (target %d), %.1f presents/s, Tab %s, in-between frames %llu", (rt.vblank_count() - spd_vb0) / sec,
+                    host_log("Speed: %.1f frames/s (target %d), %.1f presents/s, Tab %s, in-between frames %llu, sound queue %u ms", (rt.vblank_count() - spd_vb0) / sec,
                              rt.video_60hz() ? 60 : 50, spd_calls / sec, (GetAsyncKeyState(VK_TAB) & 0x8000) != 0 ? "held" : "up",
-                             static_cast<unsigned long long>(rt.gpu().interp_shown()));
+                             static_cast<unsigned long long>(rt.gpu().interp_shown()), audio.queue_ms());
                 }
                 spd_t0 = now;
                 spd_vb0 = rt.vblank_count();
                 spd_calls = 0;
+            }
+        }
+        if (host_state.show_stats && d3d.is_initialized()) {
+            // F9 speed line, twice a second: pictures on screen per second, new game pictures per
+            // second, emulation speed against the target
+            static LARGE_INTEGER st_t0{};
+            static u32 st_vb0 = 0, st_calls = 0;
+            static u64 st_swaps0 = 0;
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            ++st_calls;
+            if (st_t0.QuadPart == 0) { st_t0 = now; st_vb0 = rt.vblank_count(); st_swaps0 = rt.gpu().display_swaps(); st_calls = 0; }
+            const double sec = static_cast<double>(now.QuadPart - st_t0.QuadPart) / static_cast<double>(qpc_freq.QuadPart);
+            if (sec >= 0.5) {
+                const double target = rt.video_60hz() ? 60.0 : 50.0;
+                const double vbs = (rt.vblank_count() - st_vb0) / sec;
+                wchar_t line[160];
+                std::swprintf(line, 160, txt(L"%.0f fps on screen  |  game %.0f fps  |  speed %.0f%%",
+                                             L"Ekranda %.0f fps  |  oyun %.0f fps  |  hız %%%.0f"),
+                              st_calls / sec, static_cast<double>(rt.gpu().display_swaps() - st_swaps0) / sec, vbs / target * 100.0);
+                d3d.set_stats_text(line);
+                st_t0 = now;
+                st_vb0 = rt.vblank_count();
+                st_swaps0 = rt.gpu().display_swaps();
+                st_calls = 0;
             }
         }
     };
@@ -1488,6 +1665,7 @@ int main(int argc, char** argv) {
         settings.widescreen = host_state.widescreen;
         settings.aspect     = host_state.aspect;
         settings.muted      = audio.is_muted();
+        settings.show_fps   = host_state.show_stats;
         launcher::save_settings(launcher::settings_path(), settings);
         host_log("Settings saved");
     }

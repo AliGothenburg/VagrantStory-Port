@@ -1071,6 +1071,56 @@ void test_memcard_filesystem() {
     std::filesystem::remove(path);
 }
 
+// Other emulators' card files: a DexDrive image keeps its header when written back, and a single
+// save (.mcs) is copied onto the card
+void test_memcard_formats_and_import() {
+    const auto dir = std::filesystem::temp_directory_path();
+    const auto gme = dir / "vsport_test_card.gme", mcs = dir / "vsport_test_save.mcs";
+    {
+        // A DexDrive image: 3904-byte header (recognisable bytes), then a formatted card
+        MemoryCard fresh;
+        const auto raw = dir / "vsport_test_raw.mcr";
+        std::filesystem::remove(raw);
+        CHECK(fresh.open(raw), "Raw card for the test");
+        std::vector<u8> file(3904, 0x5A);
+        std::memcpy(file.data(), "123-456-STD", 11);
+        file.insert(file.end(), fresh.data().begin(), fresh.data().end());
+        fresh.close();
+        std::filesystem::remove(raw);
+        std::ofstream(gme, std::ios::binary).write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+    }
+    {
+        // A single save as MemcardRex exports it: directory frame + 2 blocks of data
+        std::vector<u8> s(128 + 2 * 8192, 0);
+        s[0] = 0x51;
+        s[4] = 0x00; s[5] = 0x40; // 16384 bytes
+        std::memcpy(s.data() + 0x0A, "BESLES-02754VAG07", 17);
+        for (std::size_t i = 128; i < s.size(); ++i) s[i] = static_cast<u8>(i * 7u);
+        std::ofstream(mcs, std::ios::binary).write(reinterpret_cast<const char*>(s.data()), static_cast<std::streamsize>(s.size()));
+    }
+    {
+        MemoryCard card;
+        std::string err, name;
+        CHECK(card.open(gme, &err), "DexDrive image opens");
+        CHECK(card.import_save(mcs, &err, &name) && name == "BESLES-02754VAG07", "Single save imported");
+        CHECK(!card.import_save(mcs, &err), "The same save twice is refused");
+        MemoryCard::FileInfo f;
+        u8 b[4]{};
+        CHECK(card.find_file("BESLES-02754VAG07", 1, f) && f.size == 16384u && card.read_file(f, 8191, b, 2) == 2u &&
+                  b[0] == static_cast<u8>((128u + 8191u) * 7u) && b[1] == static_cast<u8>((128u + 8192u) * 7u),
+              "Imported data spans its blocks");
+        CHECK(card.flush(&err), "Flush the DexDrive image");
+    }
+    {
+        std::ifstream in(gme, std::ios::binary);
+        const std::vector<u8> back((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(back.size() == MemoryCard::CARD_SIZE + 3904u && std::memcmp(back.data(), "123-456-STD", 11) == 0 && back[3903] == 0x5A,
+              "DexDrive image is written back with its header");
+    }
+    std::filesystem::remove(gme);
+    std::filesystem::remove(mcs);
+}
+
 // The game's save code through the BIOS: libapi's device table check, then open/write/read/
 // close, firstfile and erase on "bu00:"
 void test_bios_memcard_file_calls() {
@@ -1214,6 +1264,7 @@ int main() {
     test_sio_pad_read_with_delayed_ack();
     test_sbi_subchannel_overrides();
     test_memcard_filesystem();
+    test_memcard_formats_and_import();
     test_bios_memcard_file_calls();
 
     if (g_failures == 0) {

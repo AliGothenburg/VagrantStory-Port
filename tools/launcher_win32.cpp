@@ -3,6 +3,7 @@
 
 #include "vsport/cdrom_iso.hpp"
 #include "vsport/i18n.hpp"
+#include "vsport/memcard.hpp"
 #include "vsport/d3d11_hr_backend.hpp" // list_graphics_adapters
 
 #include <algorithm>
@@ -49,7 +50,7 @@ GameSettings load_settings(const std::filesystem::path& ini) {
     std::ifstream in(ini, std::ios::binary);
     std::string line;
     int legacy_scale = 0;
-    bool have_height = false, have_aspect = false;
+    bool have_height = false, have_aspect = false, have_aspect_name = false;
     bool first_line = true;
     while (std::getline(in, line)) {
         if (first_line && line.rfind("\xEF\xBB\xBF", 0) == 0) line.erase(0, 3); // UTF-8 BOM (some editors add it)
@@ -67,7 +68,12 @@ GameSettings load_settings(const std::filesystem::path& ini) {
         else if (key == "fullscreen")    s.fullscreen = num != 0;
         else if (key == "scale")         legacy_scale = clamp_int(num, 2, 9); // Older ini: 320x240 * scale
         else if (key == "window_height") { s.window_height = clamp_int(num, 240, 4320); have_height = true; }
-        else if (key == "aspect")        { s.aspect = clamp_int(num, 0, ASPECT_COUNT - 1); have_aspect = true; }
+        else if (key == "aspect")        { if (!have_aspect_name) s.aspect = aspect_from_legacy(num); have_aspect = true; }
+        else if (key == "aspect_ratio") {
+            for (int a = 0; a < ASPECT_COUNT; ++a) {
+                if (val == ASPECT_NAMES[a]) { s.aspect = a; have_aspect = have_aspect_name = true; }
+            }
+        }
         else if (key == "internal_scale") s.internal_scale = clamp_int(num, 1, 8);
         else if (key == "renderer")      s.renderer = clamp_int(num, 0, 1);
         else if (key == "gpu")           s.gpu = val;
@@ -76,12 +82,15 @@ GameSettings load_settings(const std::filesystem::path& ini) {
         else if (key == "pgxp")          s.pgxp = clamp_int(num, 0, 2);
         else if (key == "filter")        s.filter = clamp_int(num, 0, 2);
         else if (key == "integer_scale") s.integer_scale = num != 0;
+        else if (key == "color_filter")  s.color_filter = clamp_int(num, 0, COLOR_FILTER_COUNT - 1);
         else if (key == "widescreen")    s.widescreen = num != 0;
         else if (key == "muted")         s.muted = num != 0;
         else if (key == "volume")        s.volume = clamp_int(num, 0, 100);
         else if (key == "show_launcher") s.show_launcher = num != 0;
         else if (key == "rumble")        s.rumble = num != 0;
         else if (key == "free_camera")   s.free_camera = num != 0;
+        else if (key == "show_fps")      s.show_fps = num != 0;
+        else if (key == "rumble_strength") s.rumble_strength = clamp_int(num, 25, 100);
         else if (key == "touch_controls") s.touch_controls = clamp_int(num, 0, 2);
         else if (key == "autosave")      s.autosave = num != 0;
         else if (key == "cheats")        s.cheats = num != 0;
@@ -110,6 +119,25 @@ GameSettings load_settings(const std::filesystem::path& ini) {
     return s;
 }
 
+void apply_preset(GameSettings& s, Preset p) {
+    const bool enh = p == Preset::Enhanced;
+    s.internal_scale = enh ? 4 : 1;
+    s.pgxp           = enh ? 2 : 0;
+    s.texture_filter = enh ? 2 : 0;
+    s.rim_light      = 0;
+    s.aspect         = enh ? ASPECT_16_9 : 0;
+    s.widescreen     = enh;
+    s.frame_interp   = enh;
+    s.free_camera    = enh;
+    s.texture_pack   = enh;
+    s.runahead       = 0;
+    s.cpu_overclock  = 100;
+    s.audio_cubic    = false;
+    s.reverb         = true;
+    s.cheats         = false;
+    if (enh) s.renderer = 0; // Frame interpolation and 4x need the graphics card renderer
+}
+
 void save_settings(const std::filesystem::path& ini, const GameSettings& s) {
     std::ofstream out(ini, std::ios::binary | std::ios::trunc);
     out << "# Vagrant Story Native Port settings (hold Shift while starting the game to open the settings window)\n";
@@ -118,8 +146,10 @@ void save_settings(const std::filesystem::path& ini, const GameSettings& s) {
     out << "memcard=" << path_to_utf8(s.memcard) << "\n";
     out << "fullscreen=" << (s.fullscreen ? 1 : 0) << "\n";
     out << "window_height=" << s.window_height << "\n";
-    out << "# aspect: 0=4:3 1=10:7 2=3:2 3=16:10 4=16:9 5=fill the window\n";
-    out << "aspect=" << s.aspect << "\n";
+    out << "# aspect_ratio: 4:3, 10:7, 3:2, 16:10, 16:9, 21:9, 32:9 or Fill (the window)\n";
+    out << "aspect_ratio=" << ASPECT_NAMES[clamp_int(s.aspect, 0, ASPECT_COUNT - 1)] << "\n";
+    out << "# aspect: the same for older versions (0=4:3 1=10:7 2=3:2 3=16:10 4=16:9 5=fill)\n";
+    out << "aspect=" << aspect_to_legacy(clamp_int(s.aspect, 0, ASPECT_COUNT - 1)) << "\n";
     out << "internal_scale=" << s.internal_scale << "\n";
     out << "# renderer: upscaled picture drawn by 0=graphics card (Direct3D 11) 1=processor\n";
     out << "renderer=" << s.renderer << "\n";
@@ -133,14 +163,20 @@ void save_settings(const std::filesystem::path& ini, const GameSettings& s) {
     out << "pgxp=" << s.pgxp << "\n";
     out << "filter=" << s.filter << "\n";
     out << "integer_scale=" << (s.integer_scale ? 1 : 0) << "\n";
+    out << "# color_filter: colour blindness filter 0=off 1=protanopia 2=deuteranopia 3=tritanopia\n";
+    out << "color_filter=" << s.color_filter << "\n";
     out << "widescreen=" << (s.widescreen ? 1 : 0) << "\n";
     out << "muted=" << (s.muted ? 1 : 0) << "\n";
     out << "volume=" << s.volume << "\n";
     out << "show_launcher=" << (s.show_launcher ? 1 : 0) << "\n";
     out << "# rumble: vibration (DualShock; XInput controllers)\n";
     out << "rumble=" << (s.rumble ? 1 : 0) << "\n";
+    out << "# rumble_strength: vibration strength in percent (25, 50, 75, 100)\n";
+    out << "rumble_strength=" << s.rumble_strength << "\n";
     out << "# free_camera: free camera with the right stick (keyboard J/L/I/K)\n";
     out << "free_camera=" << (s.free_camera ? 1 : 0) << "\n";
+    out << "# show_fps: speed line in the top right corner (F9 in the game)\n";
+    out << "show_fps=" << (s.show_fps ? 1 : 0) << "\n";
     out << "# autosave: save the state on exit and continue from it on start; rewind: hold F8 to rewind\n";
     out << "autosave=" << (s.autosave ? 1 : 0) << "\n";
     out << "rewind=" << (s.rewind ? 1 : 0) << "\n";
@@ -276,7 +312,7 @@ enum ControlId : int {
     ID_RES_COMBO, ID_TEXFILTER_CHECK,
     ID_CARD_EDIT, ID_CARD_CHANGE, ID_CARD_OPEN,
     ID_MUTE_CHECK, ID_VOLUME_SLIDER, ID_VOLUME_LABEL,
-    ID_SHOW_CHECK, ID_ASPECT_COMBO, ID_RIM_COMBO, ID_PGXP_COMBO, ID_RENDERER_COMBO, ID_GPU_COMBO, ID_RUMBLE_CHECK, ID_FREECAM_CHECK,ID_OVERCLOCK_COMBO, ID_AUTOSAVE_CHECK, ID_REWIND_CHECK, ID_CHEATS_CHECK, ID_CHEATS_OPEN, ID_REVERB_CHECK, ID_CUBIC_CHECK, ID_TEXPACK_CHECK, ID_TEXPACK_OPEN, ID_TEXDUMP_CHECK, ID_INTERP_CHECK, ID_RUNAHEAD_COMBO, ID_RA_CHECK, ID_RA_USER, ID_RA_PASS, ID_RA_LOGIN, ID_RA_LOGOUT, ID_RA_STATUS, ID_PAL60_CHECK, ID_LANG_COMBO,
+    ID_SHOW_CHECK, ID_ASPECT_COMBO, ID_RIM_COMBO, ID_PGXP_COMBO, ID_RENDERER_COMBO, ID_GPU_COMBO, ID_RUMBLE_CHECK, ID_FREECAM_CHECK, ID_RUMBLE_STRENGTH_COMBO, ID_COLOR_FILTER_COMBO, ID_CARD_IMPORT, ID_PRESET_ORIGINAL, ID_PRESET_ENHANCED, ID_OVERCLOCK_COMBO, ID_AUTOSAVE_CHECK, ID_REWIND_CHECK, ID_CHEATS_CHECK, ID_CHEATS_OPEN, ID_REVERB_CHECK, ID_CUBIC_CHECK, ID_TEXPACK_CHECK, ID_TEXPACK_OPEN, ID_TEXDUMP_CHECK, ID_INTERP_CHECK, ID_RUNAHEAD_COMBO, ID_RA_CHECK, ID_RA_USER, ID_RA_PASS, ID_RA_LOGIN, ID_RA_LOGOUT, ID_RA_STATUS, ID_PAL60_CHECK, ID_LANG_COMBO,
     ID_PAD_COMBO0 = 300, // .. ID_PAD_COMBO0 + REMAP_COUNT - 1
     ID_PAD_DEFAULTS = 400,
     ID_NAV0 = 500,       // .. ID_NAV0 + PAGE_COUNT - 1: page buttons on the left
@@ -515,7 +551,15 @@ void build_controls(LauncherState& st) {
     make(st, L"EDIT", L"", ES_AUTOHSCROLL | ES_READONLY | WS_BORDER, LX, y + 20, EW, 24, ID_CARD_EDIT);
     make(st, L"BUTTON", txt(L"Change…", L"Değiştir…"), BS_PUSHBUTTON | tab, B1, y + 20, BW, 24, ID_CARD_CHANGE);
     make(st, L"BUTTON", txt(L"Open folder", L"Klasörü aç"), BS_PUSHBUTTON | tab, B2, y + 20, BW, 24, ID_CARD_OPEN);
-    y += 64;
+    make(st, L"BUTTON", txt(L"Import a save (.mcs)…", L"Kayıt içe aktar (.mcs)…"), BS_PUSHBUTTON | tab, B1, y + 50, 2 * BW + 6, 24, ID_CARD_IMPORT);
+    make(st, L"STATIC", txt(L"Save exported from another emulator / MemcardRex:",
+                            L"Başka emülatörden / MemcardRex'ten kayıt:"), SS_LEFT, LX, y + 54, EW, 20, 0);
+    y += 94;
+    // Ready-made settings (the window is built again with them; nothing is saved until Play)
+    make(st, L"STATIC", txt(L"Ready-made settings:", L"Hazır ayarlar:"), SS_LEFT, LX, y + 4, EW, 20, 0);
+    make(st, L"BUTTON", txt(L"Original (as on PS1)", L"Orijinal (PS1'deki gibi)"), BS_PUSHBUTTON | tab, LX + 150, y, 190, 26, ID_PRESET_ORIGINAL);
+    make(st, L"BUTTON", txt(L"Enhanced (recommended)", L"Geliştirilmiş (önerilen)"), BS_PUSHBUTTON | tab, LX + 346, y, 190, 26, ID_PRESET_ENHANCED);
+    y += 40;
     make(st, L"STATIC", L"", SS_LEFT, LX, y, IW, 40, ID_STATUS);
 
     // --- Grafik: how the 3D picture is drawn ---
@@ -566,7 +610,7 @@ void build_controls(LauncherState& st) {
     add_combo(st, CX, y, CW, ID_MODE_COMBO, {txt(L"Window", L"Pencere"), txt(L"Fullscreen", L"Tam ekran")}, s.fullscreen ? 1 : 0);
     y += 34;
     label(txt(L"Aspect ratio:", L"Görüntü oranı:"), y);
-    add_combo(st, CX, y, CW, ID_ASPECT_COMBO, {txt(L"4:3  (original)", L"4:3  (orijinal)"), L"10:7", L"3:2", L"16:10", L"16:9", txt(L"Fill the window / screen", L"Pencereyi / ekranı doldur")},
+    add_combo(st, CX, y, CW, ID_ASPECT_COMBO, {txt(L"4:3  (original)", L"4:3  (orijinal)"), L"10:7", L"3:2", L"16:10", L"16:9", txt(L"21:9  (ultrawide)", L"21:9  (ultra geniş)"), txt(L"32:9  (super ultrawide)", L"32:9  (süper ultra geniş)"), txt(L"Fill the window / screen", L"Pencereyi / ekranı doldur")},
               clamp_int(s.aspect, 0, ASPECT_COUNT - 1));
     y += 34;
     label(txt(L"Window size:", L"Pencere boyutu:"), y);
@@ -576,6 +620,11 @@ void build_controls(LauncherState& st) {
     label(txt(L"Picture filter:", L"Görüntü filtresi:"), y);
     add_combo(st, CX, y, CW, ID_FILTER_COMBO, {txt(L"Sharp pixels", L"Keskin piksel"), txt(L"Smooth (bilinear)", L"Yumuşak (bilinear)"), txt(L"CRT scanlines", L"CRT tarama çizgileri")},
               clamp_int(s.filter, 0, 2));
+    y += 34;
+    label(txt(L"Colour blindness filter:", L"Renk körlüğü filtresi:"), y);
+    add_combo(st, CX, y, CW, ID_COLOR_FILTER_COMBO, {txt(L"Off", L"Kapalı"), txt(L"Protanopia (red)", L"Protanopi (kırmızı)"),
+              txt(L"Deuteranopia (green)", L"Döteranopi (yeşil)"), txt(L"Tritanopia (blue)", L"Tritanopi (mavi)")},
+              clamp_int(s.color_filter, 0, COLOR_FILTER_COUNT - 1));
     y += 40;
     add_check(st, txt(L"Integer scaling (1× internal resolution only; leaves borders)", L"Tam sayı ölçekleme (yalnızca 1× iç çözünürlükte; kenarlarda boşluk bırakır)"), LX, y, IW, 20,
               ID_INTEGER_CHECK, s.integer_scale);
@@ -630,7 +679,15 @@ void build_controls(LauncherState& st) {
     }
     y += PAD_ROWS * 32 + 8;
     make(st, L"BUTTON", txt(L"Reset to defaults", L"Varsayılana döndür"), BS_PUSHBUTTON | tab, LX, y, 150, 28, ID_PAD_DEFAULTS);
-    add_check(st, txt(L"Vibration (Xbox / XInput compatible controllers)", L"Titreşim (Xbox / XInput uyumlu kontrolcüler)"), LX + 180, y + 4, IW - 180, 20, ID_RUMBLE_CHECK, s.rumble);
+    add_check(st, txt(L"Vibration (Xbox / XInput compatible controllers)", L"Titreşim (Xbox / XInput uyumlu kontrolcüler)"), LX + 180, y + 4, IW - 180 - 104, 20, ID_RUMBLE_CHECK, s.rumble);
+    {
+        // Strength next to it
+        HWND c = make(st, WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | tab, LX + IW - 96, y + 1, 96, 200, ID_RUMBLE_STRENGTH_COMBO);
+        for (int p : RUMBLE_STRENGTHS) SendMessageW(c, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>((txt(L"", L"%") + std::to_wstring(p) + txt(L"%", L"")).c_str()));
+        int sel = 0;
+        for (int i = 0; i < static_cast<int>(std::size(RUMBLE_STRENGTHS)); ++i) if (RUMBLE_STRENGTHS[i] <= s.rumble_strength) sel = i;
+        SendMessageW(c, CB_SETCURSEL, static_cast<WPARAM>(sel), 0);
+    }
     y += 36;
     add_check(st, txt(L"Free camera with the right stick (keyboard: J / L turn, I / K tilt)", L"Sağ çubukla serbest kamera (klavyede J / L döndür, I / K eğ)"), LX, y, IW, 20, ID_FREECAM_CHECK, s.free_camera);
     pad_select(st, s.pad_map);
@@ -740,12 +797,17 @@ void read_controls(LauncherState& st) {
     s.pgxp          = clamp_int(static_cast<int>(SendMessageW(item(st, ID_PGXP_COMBO), CB_GETCURSEL, 0, 0)), 0, 2);
     s.filter        = clamp_int(static_cast<int>(SendMessageW(item(st, ID_FILTER_COMBO), CB_GETCURSEL, 0, 0)), 0, 2);
     s.integer_scale = SendMessageW(item(st, ID_INTEGER_CHECK), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    s.color_filter  = clamp_int(static_cast<int>(SendMessageW(item(st, ID_COLOR_FILTER_COMBO), CB_GETCURSEL, 0, 0)), 0, COLOR_FILTER_COUNT - 1);
     s.widescreen    = SendMessageW(item(st, ID_WIDE_CHECK), BM_GETCHECK, 0, 0) == BST_CHECKED;
     s.muted         = SendMessageW(item(st, ID_MUTE_CHECK), BM_GETCHECK, 0, 0) == BST_CHECKED;
     s.volume        = clamp_int(static_cast<int>(SendMessageW(item(st, ID_VOLUME_SLIDER), TBM_GETPOS, 0, 0)), 0, 100);
     s.show_launcher = SendMessageW(item(st, ID_SHOW_CHECK), BM_GETCHECK, 0, 0) == BST_CHECKED;
     s.rumble        = SendMessageW(item(st, ID_RUMBLE_CHECK), BM_GETCHECK, 0, 0) == BST_CHECKED;
     s.free_camera   = SendMessageW(item(st, ID_FREECAM_CHECK), BM_GETCHECK, 0, 0) == BST_CHECKED;
+    {
+        const LRESULT sel = SendMessageW(item(st, ID_RUMBLE_STRENGTH_COMBO), CB_GETCURSEL, 0, 0);
+        if (sel >= 0 && sel < static_cast<LRESULT>(std::size(RUMBLE_STRENGTHS))) s.rumble_strength = RUMBLE_STRENGTHS[sel];
+    }
     s.autosave      = SendMessageW(item(st, ID_AUTOSAVE_CHECK), BM_GETCHECK, 0, 0) == BST_CHECKED;
     s.cheats        = SendMessageW(item(st, ID_CHEATS_CHECK), BM_GETCHECK, 0, 0) == BST_CHECKED;
     s.texture_pack  = SendMessageW(item(st, ID_TEXPACK_CHECK), BM_GETCHECK, 0, 0) == BST_CHECKED;
@@ -772,9 +834,11 @@ void read_controls(LauncherState& st) {
 
 constexpr UINT WM_APP_REBUILD = WM_APP + 1;
 
-// Another language: the window is built again in it, with the values chosen so far and on the same page
-void rebuild_in_language(LauncherState& st) {
+// Another language, or a ready-made set of settings: the window is built again, with the values
+// chosen so far (then the preset, if any) and on the same page
+void rebuild_in_language(LauncherState& st, int preset = -1) {
     read_controls(st);
+    if (preset >= 0) apply_preset(*st.s, static_cast<Preset>(preset));
     set_language(language_from_setting(st.s->language));
     const int page = st.page;
     while (HWND c = GetWindow(st.hwnd, GW_CHILD)) DestroyWindow(c);
@@ -877,7 +941,8 @@ LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
                     OPENFILENAMEW ofn{};
                     ofn.lStructSize     = sizeof(ofn);
                     ofn.hwndOwner       = hwnd;
-                    ofn.lpstrFilter     = txt(L"Memory card (*.mcr;*.mcd;*.mc;*.srm)\0*.mcr;*.mcd;*.mc;*.srm\0All files (*.*)\0*.*\0", L"Hafıza kartı (*.mcr;*.mcd;*.mc;*.srm)\0*.mcr;*.mcd;*.mc;*.srm\0Tüm dosyalar (*.*)\0*.*\0");
+                    ofn.lpstrFilter     = txt(L"Memory card (*.mcr;*.mcd;*.mc;*.srm;*.gme;*.mem;*.vgs)\0*.mcr;*.mcd;*.mc;*.srm;*.gme;*.mem;*.vgs\0All files (*.*)\0*.*\0",
+                                              L"Hafıza kartı (*.mcr;*.mcd;*.mc;*.srm;*.gme;*.mem;*.vgs)\0*.mcr;*.mcd;*.mc;*.srm;*.gme;*.mem;*.vgs\0Tüm dosyalar (*.*)\0*.*\0");
                     ofn.lpstrFile       = buf.data();
                     ofn.nMaxFile        = static_cast<DWORD>(buf.size());
                     ofn.lpstrInitialDir = dir.c_str();
@@ -889,6 +954,32 @@ LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
                         s.memcard = std::filesystem::path(buf);
                         update_status(*st);
                     }
+                    return 0;
+                }
+                case ID_PRESET_ORIGINAL:
+                case ID_PRESET_ENHANCED:
+                    PostMessageW(hwnd, WM_APP_REBUILD,
+                                 static_cast<WPARAM>(LOWORD(wparam) == ID_PRESET_ORIGINAL ? Preset::Original : Preset::Enhanced) + 1u, 0);
+                    return 0;
+                case ID_CARD_IMPORT: {
+                    // Copy a single save (.mcs) onto the chosen memory card
+                    std::wstring buf(32768, L'\0');
+                    OPENFILENAMEW ofn{};
+                    ofn.lStructSize = sizeof(ofn);
+                    ofn.hwndOwner   = hwnd;
+                    ofn.lpstrFilter = txt(L"Single save (*.mcs)\0*.mcs\0All files (*.*)\0*.*\0", L"Tekil kayıt (*.mcs)\0*.mcs\0Tüm dosyalar (*.*)\0*.*\0");
+                    ofn.lpstrFile   = buf.data();
+                    ofn.nMaxFile    = static_cast<DWORD>(buf.size());
+                    ofn.lpstrTitle  = txt(L"Choose the save to copy onto the memory card", L"Hafıza kartına kopyalanacak kaydı seçin");
+                    ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+                    if (!GetOpenFileNameW(&ofn)) return 0;
+                    buf.resize(wcslen(buf.c_str()));
+                    MemoryCard card;
+                    std::string err, name;
+                    const auto card_path = s.memcard.empty() ? default_memcard_path() : s.memcard;
+                    const bool ok = card.open(card_path, &err) && card.import_save(std::filesystem::path(buf), &err, &name) && card.flush(&err);
+                    card.close();
+                    show_message(ok ? std::string(txt("Save copied onto the memory card: ", "Kayıt hafıza kartına kopyalandı: ")) + name : err, !ok);
                     return 0;
                 }
                 case ID_CARD_OPEN: {
@@ -1004,7 +1095,7 @@ LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
             break;
         }
         case WM_APP_REBUILD:
-            if (st) rebuild_in_language(*st);
+            if (st) rebuild_in_language(*st, static_cast<int>(wparam) - 1); // wparam: 0 = language, preset + 1
             return 0;
         case WM_CLOSE:
             DestroyWindow(hwnd);

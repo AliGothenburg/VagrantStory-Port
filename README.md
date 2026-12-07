@@ -41,9 +41,11 @@ that file to play (no console window opens):
     the `.sbi` state for the European release).
   - **Graphics:** internal resolution (1× original 320×240, 2×–8×; 5× for 1080p screens),
     renderer, graphics card, rim light, vertex precision, 3D texture filter.
-  - **Display:** window / fullscreen, **aspect ratio** (4:3, 10:7, 3:2, 16:10, 16:9 or fill the
-    window), window size (480p, 720p, 960p, 1080p, 1200p, 1440p, 4K; the width follows the
-    ratio), filter (sharp pixels, smooth, CRT scanlines), integer scaling.
+  - **Display:** window / fullscreen, **aspect ratio** (4:3, 10:7, 3:2, 16:10, 16:9, 21:9, 32:9 or
+    fill the window), window size (480p, 720p, 960p, 1080p, 1200p, 1440p, 4K; the width follows the
+    ratio), filter (sharp pixels, smooth, CRT scanlines), **colour blindness filter** (protanopia,
+    deuteranopia, tritanopia: colour differences you cannot see are moved into colours you can;
+    also in the Linux / Android menu), integer scaling.
   - **Renderer:** who draws the high-resolution picture. **Graphics card** (default, Direct3D 11)
     is much faster; **Processor** is the older software renderer. Their output is almost pixel for
     pixel the same. If the graphics card cannot be started, the game switches to the processor by
@@ -82,10 +84,10 @@ that file to play (no console window opens):
     samples; slightly cleaner highs, off by default; the real PS1 is close to linear). Command
     line: `--reverb 0/1`, `--cubic`.
   - **Vibration:** the game uses DualShock vibration; it works with Xbox / XInput compatible
-    controllers (it can be turned off on the Controls page; not yet available for DirectInput
+    controllers (strength 25–100% or off on the Controls page; not yet available for DirectInput
     controllers).
   - **Save states:** separate from the game's own save points, **F5** saves, **F7** loads and **F6**
-    changes the slot (1–5; the files sit next to the memory card as `VagrantStory_durumN.vss`). The
+    changes the slot (1–5; the files sit next to the memory card as `VagrantStory_durumN.vss`, with a small picture of the moment that F6 shows together with the save time). The
     memory card is not part of a save state: loading a state does not undo saves made on the card.
     The Advanced page has two more options: **save the state on exit and continue where you left
     off**, and **rewind** (hold F8 for the last ~30 seconds; ~110 MB of memory).
@@ -137,6 +139,10 @@ that file to play (no console window opens):
     real frames are checked. The official
     [rcheevos](https://github.com/RetroAchievements/rcheevos) library (v12.5.0, MIT) is in
     `third_party/rcheevos`. `--ra-hash DISC` prints a disc's RA hash.
+  - **LiveSplit (speedruns):** `tools/livesplit/VagrantStoryPort.asl` is an auto splitter that gives
+    LiveSplit the game's own play time (in-game time) and resets on a new game. Add it in LiveSplit
+    under Edit Layout → Control → Scriptable Auto Splitter and compare against Game Time. European
+    release only for now; no boss / room splits yet.
   - **US release:** the SLUS-01040 disc works too (60 Hz, no `.sbi` needed). The compiled game code
     is generated from the European release, so the US release runs on the interpreter: 84–103
     frames per second with the graphics card renderer at 4× (60 needed). Run-ahead cannot keep up
@@ -161,6 +167,9 @@ that file to play (no console window opens):
   - **Controls:** choose which controller button triggers each PS1 button (×, ○, □, △, L1/R1,
     L2/R2, START, SELECT, L3/R3); "Reset to defaults" goes back to the position-based mapping. The
     d-pad and left stick are fixed; keyboard keys do not change.
+- **Ready-made settings** on the Game page: **Original** (as on a PS1: 1×, 4:3, enhancements off) or
+  **Enhanced** (4×, 16:9 with the 3D view widened, frame interpolation, free camera); controls,
+  sound, language and other personal choices stay as they are.
 - Settings are saved in `VagrantStory.ini` next to the exe. If "Show this window on every start" is
   turned off, the game opens directly; to get back to the settings, hold **Shift** while starting
   the game.
@@ -168,7 +177,10 @@ that file to play (no console window opens):
   something goes wrong it shows where it stopped). If shutdown does not finish in 8 seconds the game
   ends itself, so no windowless process is left in the background.
 - In game: **F11** / **Alt+Enter** fullscreen, **F4** filter, **F3** aspect ratio (in turn),
-  **Shift+F3** 3D widening, **M** sound; these changes are saved too. **Esc** quits (it asks first).
+  **Shift+F3** 3D widening, **M** sound, **F9** speed line in the top right corner (pictures on screen
+  per second, the game's own frame rate, emulation speed); these changes are saved too. **Esc**
+  quits (it asks first). Achievement notices show what the achievement was for on a second line,
+  and progress of measured achievements (such as "5/10") shows briefly.
 - **Internal resolution** draws the 3D scene at 2×–4× resolution: polygon edges and texture mapping
   become sharp. The game's own VRAM stays at the original resolution (emulation accuracy is kept);
   the high-resolution copy is only shown on screen. This copy is drawn in 24-bit colour (true
@@ -190,7 +202,9 @@ that file to play (no console window opens):
   exe (it can be changed in the settings window). This is the standard 128 KB `.mcr` format other
   emulators (DuckStation, ePSXe, Mednafen…) read; if the file does not exist an empty, formatted
   card is created. Changes are written to disk about half a second after the game stops writing,
-  and on exit.
+  and on exit. DexDrive (`.gme`) and VGS / Bleem (`.mem`, `.vgs`) card files can be used too; they
+  stay in their own format. **Import a save (.mcs)…** on the Game page copies a single save
+  exported from another emulator or MemcardRex onto the card.
 
 File and folder names such as `VagrantStory_kart1.mcr`, `VagrantStory_hileler.txt` and `dokular`
 stay in Turkish in every language, so existing setups keep working.
@@ -219,9 +233,10 @@ on Windows (the same save state gives the same frames, byte for byte).
 - **Settings:** the same `VagrantStory.ini` format. On Linux it is in `~/.local/share/VagrantStory/`
   (if there is a `VagrantStory.ini` next to the program, that folder is used for portable use).
   Saves, the cheat file and texture packs (`dokular`) go in this folder too.
-- **RetroAchievements (Linux):** works with the system's `libcurl`. Signing in is only possible in
-  the Windows settings window for now: copy the `ra_user` / `ra_token` lines from there into the
-  Linux ini. Achievements are not available on Android yet.
+- **RetroAchievements (Linux):** works with the system's `libcurl`. Sign in from a terminal (on the
+  Steam Deck in Desktop Mode): `./VagrantStory --ra-login USERNAME` asks for the password without
+  showing it and keeps only the token the server returns; `--ra-logout` signs out. Achievements
+  are not available on Android yet.
 
 ### Steam Deck
 
@@ -386,4 +401,4 @@ The US release (SLUS-01040) has no such protection.
    Controller buttons can be changed on the **Controls** page of the settings window (stored in
    `VagrantStory.ini` as lines such as `pad_cross=circle`).
 
-   *Window shortcuts:* `F11` / `Alt+Enter` fullscreen | `Tab` (hold) fast-forward | `F2` full 1024×512 VRAM | `F3` aspect ratio (4:3 → 10:7 → 3:2 → 16:10 → 16:9 → fill) | `Shift+F3` 3D widening (GTE) | `F4` HLSL shader mode (sharp / bilinear / Trinitron CRT) | `M` sound on/off | `F12` save PPM | `ESC` quit
+   *Window shortcuts:* `F11` / `Alt+Enter` fullscreen | `Tab` (hold) fast-forward | `F2` full 1024×512 VRAM | `F3` aspect ratio (4:3 → 10:7 → 3:2 → 16:10 → 16:9 → 21:9 → 32:9 → fill) | `Shift+F3` 3D widening (GTE) | `F4` HLSL shader mode (sharp / bilinear / Trinitron CRT) | `M` sound on/off | `F9` speed line | `F12` save PPM | `ESC` quit

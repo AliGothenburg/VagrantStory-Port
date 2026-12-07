@@ -309,9 +309,18 @@ struct Achievements::Impl {
             case RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED:
                 if (e->achievement) {
                     const std::string msg = txt("Achievement unlocked: ", "Başarım açıldı: ") + std::string(e->achievement->title) + " (" +
-                                            std::to_string(e->achievement->points) + " puan)";
-                    if (im->notify) im->notify(msg);
-                    if (im->log) im->log("RetroAchievements: " + msg + " - " + (e->achievement->description ? e->achievement->description : ""));
+                                            std::to_string(e->achievement->points) + txt(" points)", " puan)");
+                    const std::string desc = e->achievement->description ? e->achievement->description : "";
+                    // Second line: what it was for (the notice box shows both lines)
+                    if (im->notify) im->notify(desc.empty() ? msg : msg + "\n" + desc);
+                    if (im->log) im->log("RetroAchievements: " + msg + " - " + desc);
+                }
+                break;
+            case RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_SHOW:
+            case RC_CLIENT_EVENT_ACHIEVEMENT_PROGRESS_INDICATOR_UPDATE:
+                // A measured achievement moved on (e.g. "5/10"): a short notice with its progress
+                if (e->achievement && e->achievement->measured_progress[0] != '\0' && im->notify) {
+                    im->notify(std::string(e->achievement->title) + ": " + e->achievement->measured_progress);
                 }
                 break;
             case RC_CLIENT_EVENT_GAME_COMPLETED:

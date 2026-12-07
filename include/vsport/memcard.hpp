@@ -11,7 +11,8 @@ namespace vsport {
 
 // PlayStation memory card: 128 KB = 16 blocks x 64 frames ("sectors") of 128 bytes.
 // Stored as a raw .mcr image (the format DuckStation, ePSXe, Mednafen etc. read and write), so
-// saves can be moved between emulators.
+// saves can be moved between emulators. DexDrive (.gme, 3904-byte header) and VGS / Bleem
+// (.mem / .vgs, 64-byte header) images are read too and written back with their header.
 class MemoryCard {
 public:
     static constexpr u32 SECTOR_SIZE  = 128;
@@ -62,10 +63,17 @@ public:
 
     static bool name_matches(const std::string& pattern, const std::string& name) noexcept;
 
+    // Copies a single save exported by another tool onto the card: a .mcs file (MemcardRex,
+    // PSXGameEdit: the save's 128-byte directory frame followed by its 8 KB blocks). Fails when
+    // a save of that name is already on the card or there are not enough free blocks. The card
+    // is written to disk by flush() as usual. name_out: the save's name on the card.
+    bool import_save(const std::filesystem::path& file, std::string* err = nullptr, std::string* name_out = nullptr);
+
     [[nodiscard]] const std::vector<u8>& data() const noexcept { return data_; }
 
 private:
     std::vector<u8> data_;
+    std::vector<u8> header_; // Header of a .gme / .vgs image, written back before the card data
     std::filesystem::path path_;
     bool open_  = false;
     bool dirty_ = false;

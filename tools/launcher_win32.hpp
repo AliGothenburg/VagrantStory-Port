@@ -3,6 +3,7 @@
 // Settings window shown when VagrantStory.exe starts: game folder / disc image / .sbi, display
 // and sound options. Everything is stored in VagrantStory.ini next to the executable.
 
+#include "vsport/color_filter.hpp"
 #include "vsport/i18n.hpp"
 #include "vsport/pad_mapping.hpp"
 
@@ -11,12 +12,21 @@
 
 namespace vsport::launcher {
 
-// Picture aspect ratios (index stored as "aspect" in the ini). 0.0 = stretch to fill the window.
-constexpr int ASPECT_COUNT = 6;
-constexpr float ASPECT_VALUES[ASPECT_COUNT] = {4.0f / 3.0f, 10.0f / 7.0f, 3.0f / 2.0f,
-                                               16.0f / 10.0f, 16.0f / 9.0f, 0.0f};
-constexpr const char* ASPECT_NAMES[ASPECT_COUNT] = {"4:3", "10:7", "3:2", "16:10", "16:9", "Fill"};
+constexpr int RUMBLE_STRENGTHS[] = {25, 50, 75, 100}; // Vibration strength choices (percent)
+
+// Picture aspect ratios. 0.0 = stretch to fill the window (always the last one). The ini keeps the
+// name ("aspect_ratio=21:9"); its older "aspect" index only knew the first five and fill (5).
+constexpr int ASPECT_COUNT = 8;
+constexpr float ASPECT_VALUES[ASPECT_COUNT] = {4.0f / 3.0f, 10.0f / 7.0f, 3.0f / 2.0f, 16.0f / 10.0f,
+                                               16.0f / 9.0f, 21.0f / 9.0f, 32.0f / 9.0f, 0.0f};
+constexpr const char* ASPECT_NAMES[ASPECT_COUNT] = {"4:3", "10:7", "3:2", "16:10", "16:9", "21:9", "32:9", "Fill"};
 constexpr int ASPECT_16_9 = 4;
+constexpr int ASPECT_FILL = ASPECT_COUNT - 1;
+// Older ini "aspect" index <-> index here
+[[nodiscard]] constexpr int aspect_from_legacy(int legacy) noexcept { return legacy >= 5 ? ASPECT_FILL : (legacy < 0 ? 0 : legacy); }
+[[nodiscard]] constexpr int aspect_to_legacy(int aspect) noexcept {
+    return aspect == ASPECT_FILL ? 5 : (aspect > ASPECT_16_9 ? ASPECT_16_9 : aspect); // Wider than 16:9: 16:9 there
+}
 // Name of an aspect ratio for the player (the last one is a word)
 [[nodiscard]] inline const char* aspect_name(int aspect) noexcept {
     if (aspect < 0 || aspect >= ASPECT_COUNT) aspect = 0;
@@ -49,6 +59,7 @@ struct GameSettings {
     int  pgxp           = 2;      // Vertex precision (internal res >= 2): 0 = off, 1 = no wobble, 2 = + perspective textures
     int  filter         = 0;      // 0 = sharp pixel, 1 = smooth bilinear, 2 = CRT
     bool integer_scale  = false;
+    int  color_filter   = 0;      // Colour blindness filter (vsport/color_filter.hpp): 0 = off
     bool widescreen     = false;  // Widen the 3D view to the aspect ratio (GTE projection hack)
     bool muted          = false;
     int  volume         = 100;    // 0..100
@@ -67,8 +78,10 @@ struct GameSettings {
     bool autosave       = false;  // Save the machine state on exit and continue from it on the next start
     bool rewind         = false;  // Keep ~30 s of states in memory; hold F8 to rewind
     bool rumble         = true;   // DualShock vibration (XInput controllers)
+    int  rumble_strength = 100;   // Vibration strength in percent (one of RUMBLE_STRENGTHS)
     bool free_camera    = true;   // Right stick turns / tilts the field camera (vsport/free_camera.hpp)
     bool show_launcher  = true;   // Show this window on every start (Shift forces it)
+    bool show_fps       = false;  // Speed line in the top right corner (F9 in the game)
     int  touch_controls = 0;      // On-screen buttons (SDL host): 0 = when the screen is touched, 1 = always, 2 = never
     int  language       = 0;      // Texts: 0 = follow the system, 1 = English, 2 = Turkish (vsport/i18n.hpp)
     pad::ButtonMap pad_map = pad::default_button_map(); // Controller button remap
@@ -84,6 +97,13 @@ void set_data_dir(const std::filesystem::path& dir);
 // Texture pack folder next to the exe ("dokular"); dumps go to its "_dokum" subfolder
 [[nodiscard]] std::filesystem::path texture_pack_dir();
 [[nodiscard]] std::filesystem::path default_memcard_path(); // saves\VagrantStory_kart1.mcr next to the exe
+// Ready-made settings. Original: the game as on a PS1 (1x, 4:3, no picture or play enhancements).
+// Enhanced: the recommended set (4x, 16:9 with the 3D view widened, frame interpolation, free
+// camera, vertex precision). Personal choices (controls, sound, language, colour filter, PAL 60,
+// files) are left as they are.
+enum class Preset : int { Original = 0, Enhanced = 1 };
+void apply_preset(GameSettings& s, Preset p);
+
 // Also switches the program's language to the "language" setting
 [[nodiscard]] GameSettings load_settings(const std::filesystem::path& ini);
 void save_settings(const std::filesystem::path& ini, const GameSettings& s);

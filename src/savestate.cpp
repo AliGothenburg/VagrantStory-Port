@@ -57,7 +57,11 @@ void PsxGpu::serialize(StateIO& io) {
         batch_has_tex_ = false;
         tex_cells_.fill(0);
         hr_rim_ = false;
-        if (!keep_picture_on_load_) hr_sync_rect(0, 0, VRAM_WIDTH, VRAM_HEIGHT); // Runahead restores its own copy
+        if (!keep_picture_on_load_) {
+            hr_sync_rect(0, 0, VRAM_WIDTH, VRAM_HEIGHT); // Runahead restores its own copy
+            black_sides_pending_ = true; // See flush_hr
+
+        }
     }
 }
 

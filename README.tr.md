@@ -37,9 +37,11 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
     dosyaları tek tek seçin. Pencere diski doğrular (sürüm, Avrupa sürümünde `.sbi` durumu).
   - **Grafik:** iç çözünürlük (1× orijinal 320×240, 2×–6×; 1080p ekranlar için 5×), çizim,
     ekran kartı, kenar ışığı, köşe hassasiyeti, 3D doku yumuşatma.
-  - **Ekran:** pencere / tam ekran, **görüntü oranı** (4:3, 10:7, 3:2, 16:10, 16:9 ya da
-    pencereyi doldur), pencere boyutu (480p, 720p, 960p, 1080p, 1200p, 1440p, 4K; genişlik orana
-    göre ayarlanır), filtre (keskin piksel, yumuşak, CRT tarama çizgileri), tam sayı ölçekleme.
+  - **Ekran:** pencere / tam ekran, **görüntü oranı** (4:3, 10:7, 3:2, 16:10, 16:9, 21:9, 32:9 ya
+    da pencereyi doldur), pencere boyutu (480p, 720p, 960p, 1080p, 1200p, 1440p, 4K; genişlik orana
+    göre ayarlanır), filtre (keskin piksel, yumuşak, CRT tarama çizgileri), **renk körlüğü
+    filtresi** (protanopi, döteranopi, tritanopi: göremediğiniz renk farkları görebildiğiniz
+    renklere kaydırılır; Linux / Android menüsünde de var), tam sayı ölçekleme.
   - **Çizim:** yüksek çözünürlüklü görüntüyü kimin çizeceği. **Ekran kartı** (varsayılan,
     Direct3D 11) çok daha hızlıdır; **İşlemci** eski yazılım çizicisidir. İkisinin çıktısı
     neredeyse piksel piksel aynıdır. Ekran kartı başlatılamazsa oyun kendiliğinden işlemciye geçer.
@@ -77,9 +79,10 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
     doğrusal yerine kübik geçiş; tizler biraz daha temiz, varsayılan kapalı, gerçek PS1 doğrusala
     yakındır). Komut satırı: `--reverb 0/1`, `--cubic`.
   - **Titreşim:** oyun DualShock titreşimini kullanır; Xbox / XInput uyumlu kontrolcülerde çalışır
-    (Kontroller sayfasından kapatılabilir; DirectInput kontrolcülerde henüz yok).
+    (Kontroller sayfasından şiddeti %25–%100 arasında seçilebilir ya da kapatılabilir; DirectInput
+    kontrolcülerde henüz yok).
   - **Anlık kayıt:** oyunun kayıt noktalarından bağımsız olarak **F5** kaydeder, **F7** yükler, **F6** kayıt
-    yuvasını değiştirir (1–5; dosyalar hafıza kartının yanında, `VagrantStory_durumN.vss`). Hafıza kartı
+    yuvasını değiştirir (1–5; dosyalar hafıza kartının yanında, `VagrantStory_durumN.vss`; yanında o anın küçük bir resmi durur, F6 bunu kayıt zamanıyla birlikte gösterir). Hafıza kartı
     anlık kayda dahil değildir: bir durumu yüklemek kartta yapılmış kayıtları geri almaz.
     Gelişmiş sayfasında iki seçenek daha var: **çıkarken durumu kaydedip açılışta kaldığın yerden devam**
     ve **geri sarma** (F8 basılı tutulunca son ~30 saniye; ~110 MB bellek).
@@ -127,6 +130,10 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
     görünür. Gecikme azaltmada yalnızca gerçek kareler denetlenir. Resmî
     [rcheevos](https://github.com/RetroAchievements/rcheevos) kütüphanesi (v12.5.0, MIT)
     `third_party/rcheevos` altındadır. `--ra-hash DISK` bir diskin RA özetini yazar.
+  - **LiveSplit (speedrun):** `tools/livesplit/VagrantStoryPort.asl`, LiveSplit'e oyunun kendi oyun
+    süresini (oyun içi süre) veren ve yeni oyunda sıfırlayan bir otomatik bölücüdür. LiveSplit'te
+    Edit Layout → Control → Scriptable Auto Splitter ile ekleyin ve Game Time ile karşılaştırın.
+    Şimdilik yalnızca Avrupa sürümü; boss / oda bölmeleri henüz yok.
   - **ABD sürümü:** SLUS-01040 diski de çalışır (60 Hz, `.sbi` gerekmez). Derlenmiş oyun kodu Avrupa
     sürümünden üretildiği için ABD sürümü yorumlayıcıyla çalışır: 4× ekran kartı çiziminde
     saniyede 84–103 kare (gereken 60). Gecikme azaltma bu sürümde gerçek zamana yetişmez.
@@ -148,6 +155,9 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
   - **Kontroller:** her PS1 tuşunun (×, ○, □, △, L1/R1, L2/R2, START, SELECT, L3/R3)
     kontrolcüde hangi tuşa basılınca çalışacağını seçin; "Varsayılana döndür" konuma göre
     eşlemeye geri döner. Yön tuşları ve sol çubuk sabittir; klavye tuşları değişmez.
+- Oyun sayfasındaki **hazır ayarlar**: **Orijinal** (PS1'deki gibi: 1×, 4:3, iyileştirmeler kapalı) ya da
+  **Geliştirilmiş** (4×, 3D'si genişletilmiş 16:9, ara kare, serbest kamera); kontroller, ses, dil
+  ve diğer kişisel seçimler olduğu gibi kalır.
 - Ayarlar exe'nin yanındaki `VagrantStory.ini` dosyasına kaydedilir. "Bu pencereyi her açılışta
   göster" kapatılırsa oyun doğrudan açılır; ayarlara dönmek için oyunu **Shift** tuşuna basılı
   tutarak başlatın.
@@ -155,7 +165,10 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
   sorun olursa nerede durduğunu gösterir). Kapanış 8 saniyede bitmezse oyun kendini sonlandırır;
   arka planda penceresiz bir süreç kalmaz.
 - Oyun içinde **F11** / **Alt+Enter** tam ekran, **F4** filtre, **F3** görüntü oranı (sırayla),
-  **Shift+F3** 3D genişletme, **M** ses; bu değişiklikler de kaydedilir. **Esc** çıkış (onay sorulur).
+  **Shift+F3** 3D genişletme, **M** ses, **F9** sağ üst köşede hız satırı (ekrana gelen kare/s,
+  oyunun kendi kare hızı, emülasyon hızı); bu değişiklikler de kaydedilir. **Esc** çıkış (onay
+  sorulur). Başarım bildirimlerinde ikinci satırda başarımın neyle açıldığı yazar; sayaçlı
+  başarımların ilerlemesi ("5/10" gibi) kısa süre gösterilir.
 - **İç çözünürlük** 3D sahneyi 2×–4× çözünürlükte çizer: polygon kenarları ve doku eşlemesi
   keskinleşir. Oyunun kendi VRAM'i orijinal çözünürlükte kalır (emülasyon doğruluğu korunur),
   yüksek çözünürlüklü kopya yalnızca ekranda gösterilir. Bu kopya 24 bit renkle (true color)
@@ -176,7 +189,10 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
   `saves\VagrantStory_kart1.mcr` dosyasıdır (ayarlar penceresinden değiştirilebilir). Bu, diğer
   emülatörlerin (DuckStation, ePSXe, Mednafen…) okuduğu standart 128 KB `.mcr` biçimidir; dosya
   yoksa boş, formatlanmış bir kart oluşturulur. Değişiklikler oyun yazmayı bitirdikten yaklaşık
-  yarım saniye sonra ve çıkışta diske kaydedilir.
+  yarım saniye sonra ve çıkışta diske kaydedilir. DexDrive (`.gme`) ve VGS / Bleem (`.mem`,
+  `.vgs`) kart dosyaları da kullanılabilir; kendi biçimlerinde kalırlar. Oyun sayfasındaki
+  **Kayıt içe aktar (.mcs)…** başka bir emülatörden ya da MemcardRex'ten dışa aktarılmış tekil
+  bir kaydı karta kopyalar.
 
 Terminalden başlatılırsa `VagrantStory.exe` günlüğü o terminale yazar. Geliştirme ve hata ayıklama
 seçenekleri için konsol sürümü `build/vs_host.exe` kullanılır.
@@ -200,9 +216,10 @@ durumundan aynı kareler, bayt bayt).
 - **Ayarlar:** Aynı `VagrantStory.ini` biçimi. Linux'ta `~/.local/share/VagrantStory/` klasöründedir
   (programın yanında `VagrantStory.ini` varsa taşınabilir kullanım için o klasör kullanılır).
   Kayıtlar, hile dosyası ve doku paketleri (`dokular`) de bu klasöre konur.
-- **RetroAchievements (Linux):** Sistemdeki `libcurl` ile çalışır. Giriş henüz yalnızca Windows'taki
-  ayarlar penceresinden yapılabilir: oradaki `ra_user` / `ra_token` satırlarını Linux'taki ini'ye
-  kopyalamak yeterli. Android'de başarımlar henüz yok.
+- **RetroAchievements (Linux):** Sistemdeki `libcurl` ile çalışır. Giriş terminalden yapılır (Steam
+  Deck'te Masaüstü Modunda): `./VagrantStory --ra-login KULLANICIADI` şifreyi ekranda göstermeden
+  sorar ve yalnızca sunucunun verdiği anahtarı saklar; `--ra-logout` oturumu kapatır. Android'de
+  başarımlar henüz yok.
 
 ### Steam Deck
 
@@ -357,4 +374,4 @@ ABD sürümünde (SLUS-01040) bu koruma yoktur.
    Kontrolcü tuşları ayar penceresindeki **Kontroller** sayfasından değiştirilebilir
    (`VagrantStory.ini` içinde `pad_cross=circle` gibi satırlar olarak saklanır).
 
-   *Pencere Kısayolları:* `F11` / `Alt+Enter` Tam ekran | `Tab` (basılı tut) Hızlı ileri | `F2` Tam 1024×512 VRAM | `F3` Görüntü oranı (4:3 → 10:7 → 3:2 → 16:10 → 16:9 → doldur) | `Shift+F3` 3D genişletme (GTE) | `F4` HLSL Shader Kipi (Keskin / Bilinear / Trinitron CRT) | `M` Ses Aç/Kapat | `F12` PPM Kaydet | `ESC` Çıkış
+   *Pencere Kısayolları:* `F11` / `Alt+Enter` Tam ekran | `Tab` (basılı tut) Hızlı ileri | `F2` Tam 1024×512 VRAM | `F3` Görüntü oranı (4:3 → 10:7 → 3:2 → 16:10 → 16:9 → 21:9 → 32:9 → doldur) | `Shift+F3` 3D genişletme (GTE) | `F4` HLSL Shader Kipi (Keskin / Bilinear / Trinitron CRT) | `M` Ses Aç/Kapat | `F9` Hız satırı | `F12` PPM Kaydet | `ESC` Çıkış

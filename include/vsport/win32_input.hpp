@@ -36,6 +36,7 @@ public:
     // Vibration of the connected XInput controllers: PS1 small motor (on/off) and large motor
     // (0..255). Only sends to the controllers when the values change.
     void set_rumble(bool small_motor, u8 large_motor);
+    void set_rumble_strength(int percent) noexcept; // Scales both motors (100 = as the game asks)
 
 private:
     pad::ButtonMap map_ = pad::default_button_map();

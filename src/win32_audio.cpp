@@ -18,10 +18,13 @@ namespace vsport {
 namespace {
 
 // Queue depth the WASAPI path aims for, in 44.1 kHz frames. It starts low and grows by one
-// step after an underrun (a host frame that came late), up to the old WinMM pool size.
+// step after an underrun (a host frame that came late), up to the old WinMM pool size, and
+// shrinks by one step again after a while without one: a one-off hitch (window dragged, state
+// loaded, another program busy) no longer keeps the extra latency for the rest of the session.
 constexpr u32 WASAPI_TARGET_MIN  = 1764; // 40 ms
 constexpr u32 WASAPI_TARGET_STEP = 441;  // 10 ms
 constexpr u32 WASAPI_TARGET_MAX  = 5292; // 120 ms
+constexpr ULONGLONG WASAPI_SHRINK_AFTER_MS = 10000;
 
 template <typename T> void release(T*& p) {
     if (p != nullptr) { p->Release(); p = nullptr; }
@@ -48,6 +51,7 @@ struct Win32AudioOut::Impl {
     bool com_owned     = false;
     u32 sample_rate    = 44100;
     DWORD retry_tick   = 0;     // Device lost (unplugged headphones): when to try reopening
+    ULONGLONG calm_since = 0;   // Last underrun or shrink step
 
     std::vector<s16> staging;
 
@@ -204,8 +208,14 @@ void Win32AudioOut::pump_from_spu(PsxSpu& spu) {
         UINT32 padding = 0;
         HRESULT hr     = m.client->GetCurrentPadding(&padding);
         if (SUCCEEDED(hr)) {
-            if (m.started && m.primed && padding == 0 && m.target_frames < WASAPI_TARGET_MAX) {
-                m.target_frames += WASAPI_TARGET_STEP; // Ran dry: allow a little more queue
+            const ULONGLONG now = GetTickCount64();
+            if (m.calm_since == 0) m.calm_since = now;
+            if (m.started && m.primed && padding == 0) {
+                if (m.target_frames < WASAPI_TARGET_MAX) m.target_frames += WASAPI_TARGET_STEP; // Ran dry: allow a little more queue
+                m.calm_since = now;
+            } else if (m.target_frames > WASAPI_TARGET_MIN && now - m.calm_since >= WASAPI_SHRINK_AFTER_MS) {
+                m.target_frames -= WASAPI_TARGET_STEP; // Steady for a while: give the latency back
+                m.calm_since = now;
             }
             const u32 target = std::min(m.target_frames, m.buffer_frames);
             u32 want         = padding < target ? target - padding : 0u;

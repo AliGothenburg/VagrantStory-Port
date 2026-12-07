@@ -57,11 +57,17 @@ bool MemoryCard::open(const std::filesystem::path& path, std::string* err) {
     if (std::filesystem::exists(path, ec)) {
         std::ifstream in(path, std::ios::binary);
         std::vector<u8> buf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        // Accept raw 128 KB images, and DexDrive-style images with a 3904-byte header
+        // Raw 128 KB images, DexDrive images (3904-byte header) and VGS / Bleem images (64-byte
+        // header "VgsM"); the header is kept and written back so the file stays in its format
+        header_.clear();
         if (buf.size() == CARD_SIZE) {
             data_ = std::move(buf);
         } else if (buf.size() == CARD_SIZE + 3904u) {
+            header_.assign(buf.begin(), buf.begin() + 3904);
             data_.assign(buf.begin() + 3904, buf.end());
+        } else if (buf.size() == CARD_SIZE + 64u && std::memcmp(buf.data(), "VgsM", 4) == 0) {
+            header_.assign(buf.begin(), buf.begin() + 64);
+            data_.assign(buf.begin() + 64, buf.end());
         } else {
             if (err) *err = txt("The memory card file is not 128 KB: ", "Hafıza kartı dosyası 128 KB değil: ") + path.string();
             return false;
@@ -87,6 +93,7 @@ bool MemoryCard::flush(std::string* err) {
     tmp += ".tmp";
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!header_.empty()) out.write(reinterpret_cast<const char*>(header_.data()), static_cast<std::streamsize>(header_.size()));
         out.write(reinterpret_cast<const char*>(data_.data()), static_cast<std::streamsize>(data_.size()));
         if (!out.good()) {
             if (err) *err = txt("Could not write the memory card: ", "Hafıza kartı yazılamadı: ") + tmp.string();
@@ -286,6 +293,37 @@ u32 MemoryCard::write_file(const FileInfo& file, u32 offset, const u8* in, u32 l
     }
     if (done > 0) dirty_ = true;
     return done;
+}
+
+bool MemoryCard::import_save(const std::filesystem::path& file, std::string* err, std::string* name_out) {
+    const auto fail = [&](const std::string& m) { if (err) *err = m; return false; };
+    if (!open_) return fail(txt("No memory card is open", "Açık hafıza kartı yok"));
+    std::ifstream in(file, std::ios::binary);
+    const std::vector<u8> buf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    // .mcs: the directory frame of the save's first block, then its blocks
+    if (buf.size() < SECTOR_SIZE + BLOCK_SIZE || (buf.size() - SECTOR_SIZE) % BLOCK_SIZE != 0 || buf[0] != STATE_FIRST) {
+        return fail(txt("Not a single-save file (.mcs): ", "Tekil kayıt dosyası (.mcs) değil: ") + file.filename().string());
+    }
+    const u32 blocks = static_cast<u32>((buf.size() - SECTOR_SIZE) / BLOCK_SIZE);
+    const std::string name = frame_name(buf.data());
+    if (name.empty() || blocks > BLOCK_COUNT) return fail(txt("The save file is damaged: ", "Kayıt dosyası bozuk: ") + file.filename().string());
+    FileInfo existing;
+    if (find_file(name, 1, existing) && existing.name == name) {
+        return fail(txt("This save is already on the card: ", "Bu kayıt kartta zaten var: ") + name);
+    }
+    u32 free_blocks = 0;
+    for (u32 b = 1; b <= BLOCK_COUNT; ++b) {
+        const u8 st = data_[b * SECTOR_SIZE];
+        if (st == STATE_FREE || (st >= 0xA1 && st <= 0xA3)) ++free_blocks;
+    }
+    if (free_blocks < blocks) {
+        return fail(txt("Not enough free blocks on the card (", "Kartta yeterli boş blok yok (") + std::to_string(blocks) + " / " + std::to_string(free_blocks) + ")");
+    }
+    FileInfo f;
+    if (!create_file(name, blocks, f)) return fail(txt("Could not create the save on the card", "Kayıt kartta oluşturulamadı"));
+    write_file(f, 0, buf.data() + SECTOR_SIZE, blocks * BLOCK_SIZE);
+    if (name_out) *name_out = name;
+    return true;
 }
 
 u32 MemoryCard::used_blocks() const noexcept {
