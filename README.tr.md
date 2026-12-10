@@ -396,7 +396,8 @@ ABD sürümünde (SLUS-01040) bu koruma yoktur.
    kapatılabilir (`free_camera=0`). Avrupa ve ABD sürümlerinde çalışır.
 
    **Analog yürüme:** Oyunun kendisi yalnızca 8 yön okur; sol çubuk yarıdan fazla itildiğinde
-   Ashley çubuğun tam açısında yürür ve o yöne bakar (yürüme hızı aynı kalır). D-pad ve klavye
+   Ashley çubuğun tam açısında yürür ve o yöne döner (yürüme hızı aynı kalır; duvarlar ve
+   eşyalar onu yine durdurur ya da boyunca kaydırır, çubuğu bırakınca da o yöne bakmaya devam eder). D-pad ve klavye
    yine 8 yönde yürütür. Oyun içi menüdeki **Sol çubukla yürüme** ile açılıp kapanır
    (`analog_walk=0` / `1`; Geliştirilmiş hazır ayarda açık).
 

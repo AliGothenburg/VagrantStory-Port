@@ -153,7 +153,7 @@ public:
     // Profiling builds (VSPORT_PROFILE): time spent in GPU DMA (drawing lists) and SPU synthesis
     struct Profile { u64 gpu_ns = 0, spu_ns = 0; };
     [[nodiscard]] Profile& profile() noexcept { return profile_; }
-    static constexpr u32 HOOK_INSTANT_TEXT = 0, HOOK_ANALOG_WALK = 1, HOOK_SLOTS = 2;
+    static constexpr u32 HOOK_INSTANT_TEXT = 0, HOOK_ANALOG_WALK = 1, HOOK_ANALOG_FACE = 2, HOOK_SLOTS = 3;
     void set_entry_hook(u32 slot, u32 kseg0_addr, std::function<void(CpuContext&)> fn) {
         if (slot >= HOOK_SLOTS) return;
         entry_hook_addr_[slot] = fn ? kseg0_addr : 0u;

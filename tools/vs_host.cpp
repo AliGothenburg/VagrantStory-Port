@@ -2151,6 +2151,13 @@ int main(int argc, char** argv) {
         host_log(running ? "Emulation stopped (CPU halted), window open" : "Emulation stopped");
         if (analog_walk_on) host_log("Analog walking: %s, %llu steps turned to the stick", analog_walk.hooked() ? "found" : "not found",
                                      static_cast<unsigned long long>(analog_walk.steps_turned()));
+        if (analog_walk.hooked()) {
+            const u32 ashley = analog_walk.ashley(rt);
+            if (ashley != 0) {
+                host_log("Ashley at x %d y %d z %d, facing %u", static_cast<s16>(rt.read16(ashley + 0x1Cu)), static_cast<s16>(rt.read16(ashley + 0x1Eu)),
+                         static_cast<s16>(rt.read16(ashley + 0x20u)), rt.read16(ashley + 0x26u));
+            }
+        }
         while (running) {
             present_and_pump();
         }

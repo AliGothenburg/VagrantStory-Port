@@ -424,7 +424,9 @@ The US release (SLUS-01040) has no such protection.
    European and US releases.
 
    **Analog walking:** the game itself reads only 8 directions; with the left stick pushed past
-   half way Ashley walks and faces at the stick's exact angle (her walking speed stays the same).
+   half way Ashley walks and turns to the stick's exact angle (her walking speed stays the same;
+   walls and objects still stop her or let her slide along them, and she keeps facing that way
+   after you let go).
    The D-pad and keyboard still walk in 8 directions. **Left stick walking** in the in-game menu
    switches it (`analog_walk=0` / `1`; on in the Enhanced preset).
 
