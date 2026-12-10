@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <fstream>
 #include <utility>
 namespace vsport {
@@ -90,7 +91,7 @@ void PsxGpu::reset() {
     expected_words_   = 0;
     mode_             = Gp0Mode::Command;
     in_polyline_      = false;
-    gpustat_          = 0x1C802000u; // Ready to receive cmd, VRAM->CPU ready, DMA block ready
+    stat_set(0x1C802000u); // Ready to receive cmd, VRAM->CPU ready, DMA block ready
     texpage_          = 0;
     texwin_           = 0;
     mask_set_         = false;
@@ -111,7 +112,7 @@ void PsxGpu::reset() {
 u32 PsxGpu::read_gpustat() const noexcept {
     // Toggle bit 31 interlaced even/odd line so VSync / GPU poll loops never hang!
     stat_toggle_ ^= 0x80000000u; // Per machine, so a second one (cover capture) does not disturb it
-    return (gpustat_ & 0x7FFFFFFFu) | 0x1C000000u | stat_toggle_;
+    return (stat() & 0x7FFFFFFFu) | 0x1C000000u | stat_toggle_;
 }
 
 u32 PsxGpu::read_gpuread() {
@@ -151,14 +152,14 @@ void PsxGpu::write_gp1(u32 word) {
             in_polyline_    = false;
             break;
         case 0x02: // Ack GPU IRQ
-            gpustat_ &= ~(1u << 24);
+            stat_set(stat() & ~(1u << 24));
             break;
         case 0x03: // Display Enable (0 = on, 1 = off)
-            if (param & 1u) gpustat_ |= (1u << 23);
-            else            gpustat_ &= ~(1u << 23);
+            if (param & 1u) stat_set(stat() | (1u << 23));
+            else            stat_set(stat() & ~(1u << 23));
             break;
         case 0x04: // DMA Direction
-            gpustat_ = (gpustat_ & ~(3u << 29)) | ((param & 3u) << 29);
+            stat_set((stat() & ~(3u << 29)) | ((param & 3u) << 29));
             break;
         case 0x05: { // Start of Display Area in VRAM
             const u32 nx = param & 0x3FEu, ny = (param >> 10) & 0x1FFu;
@@ -176,14 +177,14 @@ void PsxGpu::write_gp1(u32 word) {
             const u32 y2 = (param >> 10) & 0x3FFu;
             if (y2 > y1) {
                 const u32 lines   = std::clamp<u32>(y2 - y1, 16u, 288u);
-                const bool is_480 = ((gpustat_ & (1u << 19)) != 0) && ((gpustat_ & (1u << 22)) != 0);
+                const bool is_480 = ((stat() & (1u << 19)) != 0) && ((stat() & (1u << 22)) != 0);
                 disp_height_      = is_480 ? (lines * 2u) : lines;
             }
             break;
         }
         case 0x08: { // Display Mode
             constexpr std::array<u32, 4> HRES = {256, 320, 512, 640};
-            const bool old_is_480 = ((gpustat_ & (1u << 19)) != 0) && ((gpustat_ & (1u << 22)) != 0);
+            const bool old_is_480 = ((stat() & (1u << 19)) != 0) && ((stat() & (1u << 22)) != 0);
             const bool new_is_480 = ((param & 0x04u) != 0) && ((param & 0x20u) != 0);
             disp_width_ = (param & 0x40u) ? 368u : HRES[param & 3u];
             if (new_is_480 && !old_is_480) {
@@ -191,8 +192,8 @@ void PsxGpu::write_gp1(u32 word) {
             } else if (!new_is_480 && old_is_480) {
                 disp_height_ = std::max<u32>(16u, disp_height_ / 2u);
             }
-            gpustat_ &= ~(0x7Fu << 16);
-            gpustat_ |= ((param & 0x3Fu) << 17) | (((param >> 6) & 1u) << 16);
+            stat_set(stat() & ~(0x7Fu << 16));
+            stat_set(stat() | ((param & 0x3Fu) << 17) | (((param >> 6) & 1u) << 16));
             break;
         }
         case 0x10: { // Read internal GPU info into GPUREAD
@@ -213,6 +214,13 @@ void PsxGpu::write_gp1(u32 word) {
 
 void PsxGpu::write_gp0(u32 word) {
     if (mode_ == Gp0Mode::CpuToVramCopy) {
+#ifdef VSPORT_PROFILE
+        const auto t0 = std::chrono::steady_clock::now();
+        struct Done {
+            PsxGpu& g; std::chrono::steady_clock::time_point t;
+            ~Done() { g.prof_.ns[5] += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t).count()); }
+        } done{*this, t0};
+#endif
         for (int half = 0; half < 2 && mode_ == Gp0Mode::CpuToVramCopy; ++half) {
             const u16 px = static_cast<u16>((word >> (half * 16)) & 0xFFFFu);
             plot_vram_pixel(xfer_x_ + xfer_cx_, xfer_y_ + xfer_cy_, px);
@@ -486,6 +494,13 @@ void PsxGpu::invalidate_uploads(s32 x1, s32 y1, s32 x2, s32 y2) {
 }
 
 void PsxGpu::track_upload(u32 x, u32 y, u32 w, u32 h) {
+#ifdef VSPORT_PROFILE
+    const auto t0 = std::chrono::steady_clock::now();
+    struct Done {
+        PsxGpu& g; std::chrono::steady_clock::time_point t;
+        ~Done() { g.prof_.ns[6] += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t).count()); ++g.prof_.count[6]; }
+    } done{*this, t0};
+#endif
     // Writes wrapping around the VRAM edge are never treated as textures
     const s32 x2 = static_cast<s32>(std::min(x + w, VRAM_WIDTH)) - 1, y2 = static_cast<s32>(std::min(y + h, VRAM_HEIGHT)) - 1;
     invalidate_uploads(static_cast<s32>(x), static_cast<s32>(y), x2, y2);
@@ -843,24 +858,112 @@ void PsxGpu::rasterize_triangle(const Vertex& v0, const Vertex& v1_in, const Ver
     const s64 bias1 = bias(v2, v0);
     const s64 bias2 = bias(v0, v1);
 
+    // Each row is walked only between the pixels inside all three edges, found exactly from the
+    // linear edge functions (w + k * step + bias >= 0). Colour and texture coordinates step as
+    // quotient and remainder of their weighted sums by area, so every pixel gets floor(sum / area)
+    // without a division; inside the triangle the sums are >= 0, where floor is the truncation
+    // used before, so the picture is unchanged.
+    const s64 sx0 = v2.y - v1.y, sx1 = v0.y - v2.y, sx2 = v1.y - v0.y;
+    const auto lin = [](s64 a, s64 b, s64 c, s32 p0, s32 p1, s32 p2) { return a * p0 + b * p1 + c * p2; };
+    const auto floor_div = [](s64 a, s64 b) -> s64 { // b > 0
+        const s64 q = a / b;
+        return (a % b != 0 && a < 0) ? q - 1 : q;
+    };
+    struct Step { s64 q = 0, r = 0, dq = 0, dr = 0; };
+    // Per-pixel step (quotient and remainder of d / area): the same for every row
+    const auto make_delta = [&](s64 d) {
+        Step s;
+        s.dq = floor_div(d, area);
+        s.dr = d - s.dq * area;
+        return s;
+    };
+    const auto make_step = [&](s64 n, const Step& delta) {
+        Step s = delta;
+        s.q = floor_div(n, area);
+        s.r = n - s.q * area;
+        return s;
+    };
+    // Lowest / highest k (pixels from min_x) with w + k * s + b >= 0
+    const auto bound = [&](s64 w, s64 s, s64 b, s64& lo, s64& hi) {
+        const s64 c = w + b;
+        if (s == 0) { if (c < 0) { lo = 1; hi = 0; } return; }
+        if (s > 0) lo = std::max(lo, -floor_div(c, s)); // ceil(-c / s)
+        else       hi = std::min(hi, floor_div(c, -s));
+    };
+    const s64 dr = lin(sx0, sx1, sx2, v0.r, v1.r, v2.r), dg = lin(sx0, sx1, sx2, v0.g, v1.g, v2.g), db = lin(sx0, sx1, sx2, v0.b, v1.b, v2.b);
+    const s64 du = lin(sx0, sx1, sx2, v0.u, v1.u, v2.u), dv = lin(sx0, sx1, sx2, v0.v, v1.v, v2.v);
+    const Step dsr = make_delta(dr), dsg = make_delta(dg), dsb = make_delta(db), dsu = make_delta(du), dsv = make_delta(dv);
+    // Texture lookup set up once per triangle (as sample_texture)
+    const u32 mask_x = (texwin_ & 0x1Fu) * 8u, mask_y = ((texwin_ >> 5) & 0x1Fu) * 8u;
+    const u32 off_x = ((texwin_ >> 10) & 0x1Fu) * 8u, off_y = ((texwin_ >> 15) & 0x1Fu) * 8u;
+    const u32 tp_x = (texpage_word & 0x0Fu) * 64u, tp_y = ((texpage_word >> 4) & 0x01u) * 256u;
+    const u32 depth = (texpage_word >> 7) & 0x03u;
+    const u32 clut_x = (clut_word & 0x3Fu) * 16u, clut_y = (clut_word >> 6) & 0x1FFu;
+    const auto texel_at = [&](u8 tu, u8 tv) -> u16 {
+        tu = static_cast<u8>((tu & ~mask_x) | (off_x & mask_x));
+        tv = static_cast<u8>((tv & ~mask_y) | (off_y & mask_y));
+        if (depth == 0) {
+            const u16 tw = read_vram_pixel(tp_x + (tu / 4u), tp_y + tv);
+            return read_vram_pixel(clut_x + ((tw >> ((tu & 3u) * 4u)) & 0x0Fu), clut_y);
+        }
+        if (depth == 1) {
+            const u16 tw = read_vram_pixel(tp_x + (tu / 2u), tp_y + tv);
+            return read_vram_pixel(clut_x + ((tw >> ((tu & 1u) * 8u)) & 0xFFu), clut_y);
+        }
+        return read_vram_pixel(tp_x + tu, tp_y + tv);
+    };
     for (s32 py = min_y; py <= max_y; ++py) {
-        for (s32 px = min_x; px <= max_x; ++px) {
-            const s64 w0 = edge(v1.x, v1.y, v2.x, v2.y, px, py);
-            const s64 w1 = edge(v2.x, v2.y, v0.x, v0.y, px, py);
-            const s64 w2 = edge(v0.x, v0.y, v1.x, v1.y, px, py);
-
-            if (w0 + bias0 >= 0 && w1 + bias1 >= 0 && w2 + bias2 >= 0) {
+        const s64 e0 = edge(v1.x, v1.y, v2.x, v2.y, min_x, py);
+        const s64 e1 = edge(v2.x, v2.y, v0.x, v0.y, min_x, py);
+        const s64 e2 = edge(v0.x, v0.y, v1.x, v1.y, min_x, py);
+        s64 lo = 0, hi = static_cast<s64>(max_x - min_x);
+        bound(e0, sx0, bias0, lo, hi);
+        bound(e1, sx1, bias1, lo, hi);
+        bound(e2, sx2, bias2, lo, hi);
+        if (lo > hi) continue;
+        const s64 w0 = e0 + lo * sx0, w1 = e1 + lo * sx1, w2 = e2 + lo * sx2;
+        Step sr, sg, sb, su, sv;
+        if (shaded) {
+            sr = make_step(lin(w0, w1, w2, v0.r, v1.r, v2.r), dsr);
+            sg = make_step(lin(w0, w1, w2, v0.g, v1.g, v2.g), dsg);
+            sb = make_step(lin(w0, w1, w2, v0.b, v1.b, v2.b), dsb);
+        }
+        if (textured) {
+            su = make_step(lin(w0, w1, w2, v0.u, v1.u, v2.u), dsu);
+            sv = make_step(lin(w0, w1, w2, v0.v, v1.v, v2.v), dsv);
+        }
+        // Plain locals (no address taken), so they stay in registers across the VRAM writes. The
+        // step has no branch: its carry comes at random about half the time, and a jump there was
+        // mispredicted on most pixels
+        s64 rq = sr.q, rr = sr.r, gq = sg.q, gr = sg.r, bq = sb.q, br = sb.r, uq = su.q, ur = su.r, vq = sv.q, vr = sv.r;
+        const s64 rdq = dsr.dq, rdr = dsr.dr, gdq = dsg.dq, gdr = dsg.dr, bdq = dsb.dq, bdr = dsb.dr;
+        const s64 udq = dsu.dq, udr = dsu.dr, vdq = dsv.dq, vdr = dsv.dr;
+        const auto next = [&] {
+            const auto step = [area](s64& q, s64& r, s64 dq, s64 dr) {
+                r += dr;
+                const s64 carry = static_cast<s64>(r >= area);
+                q += dq + carry;
+                r -= area & -carry;
+            };
+            if (shaded) { step(rq, rr, rdq, rdr); step(gq, gr, gdq, gdr); step(bq, br, bdq, bdr); }
+            if (textured) { step(uq, ur, udq, udr); step(vq, vr, vdq, vdr); }
+        };
+        const s32 px_end = min_x + static_cast<s32>(hi);
+#ifdef VSPORT_PROFILE
+        prof_.tri_pixels += static_cast<u64>(hi - lo + 1);
+        ++prof_.tri_rows;
+#endif
+        for (s32 px = min_x + static_cast<s32>(lo); px <= px_end; ++px, next()) {
+            {
                 u8 r = v0.r, g = v0.g, b = v0.b;
                 if (shaded) {
-                    r = static_cast<u8>((w0 * v0.r + w1 * v1.r + w2 * v2.r) / area);
-                    g = static_cast<u8>((w0 * v0.g + w1 * v1.g + w2 * v2.g) / area);
-                    b = static_cast<u8>((w0 * v0.b + w1 * v1.b + w2 * v2.b) / area);
+                    r = static_cast<u8>(rq);
+                    g = static_cast<u8>(gq);
+                    b = static_cast<u8>(bq);
                 }
 
                 if (textured) {
-                    const u8 u = static_cast<u8>((w0 * v0.u + w1 * v1.u + w2 * v2.u) / area);
-                    const u8 v = static_cast<u8>((w0 * v0.v + w1 * v1.v + w2 * v2.v) / area);
-                    const u16 texel = sample_texture(u, v, clut_word, texpage_word);
+                    const u16 texel = texel_at(static_cast<u8>(uq), static_cast<u8>(vq));
                     if (texel == 0) continue; // PS1 transparent texel 0x0000
 
                     const u32 tr = (texel & 0x1Fu) << 3;
@@ -891,6 +994,17 @@ void PsxGpu::rasterize_triangle(const Vertex& v0, const Vertex& v1_in, const Ver
 
 
 void PsxGpu::dispatch_gp0_packet() {
+#ifdef VSPORT_PROFILE
+    // Profiling build: time per kind of command (polygon, line, rectangle, fill, copy, other)
+    const u8 pop = static_cast<u8>((fifo_[0] >> 24) & 0xFFu);
+    const u32 kind = pop >= 0x20 && pop <= 0x3F ? 0u : pop >= 0x40 && pop <= 0x5F ? 1u : pop >= 0x60 && pop <= 0x7F ? 2u
+                   : pop == 0x02 ? 3u : pop >= 0x80 && pop <= 0x9F ? 4u : 7u;
+    const auto t0 = std::chrono::steady_clock::now();
+    struct Done {
+        PsxGpu& g; u32 k; std::chrono::steady_clock::time_point t;
+        ~Done() { g.prof_.ns[k] += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t).count()); ++g.prof_.count[k]; }
+    } done{*this, kind, t0};
+#endif
     const u32 w0 = fifo_[0];
     const u8 op  = static_cast<u8>((w0 >> 24) & 0xFFu);
 
@@ -1144,7 +1258,7 @@ void PsxGpu::dispatch_gp0_packet() {
         }
         case 0xE1: { // Draw Mode Setting (Texpage)
             texpage_ = static_cast<u16>(w0 & 0x7FFu);
-            gpustat_ = (gpustat_ & ~0x7FFu) | (w0 & 0x7FFu);
+            stat_set((stat() & ~0x7FFu) | (w0 & 0x7FFu));
             break;
         }
         case 0xE3: { // Drawing Area Top-Left
@@ -1174,7 +1288,7 @@ void PsxGpu::dispatch_gp0_packet() {
         case 0xE6: { // Mask bit setting
             mask_set_   = (w0 & 1u) != 0;
             mask_check_ = (w0 & 2u) != 0;
-            gpustat_ = (gpustat_ & ~(3u << 11)) | ((w0 & 3u) << 11);
+            stat_set((stat() & ~(3u << 11)) | ((w0 & 3u) << 11));
             break;
         }
         default:
@@ -1340,7 +1454,7 @@ void PsxGpu::picture_snapshot(bool restore) {
 void PsxGpu::interp_clear() {
     rec_cur_   = RecFrame{};
     rec_prev_  = RecFrame{};
-    alt_shown_ = false;
+    alt_count_ = 0;
 }
 
 void PsxGpu::set_frame_interpolation(bool on) {
@@ -1352,13 +1466,15 @@ void PsxGpu::set_frame_interpolation(bool on) {
 
 void PsxGpu::on_vblank() noexcept {
     ++vb_count_;
-    if (alt_shown_ && static_cast<s32>(vb_count_ - alt_end_vb_) >= 0) alt_shown_ = false;
+    // All in-between pictures shown (their last vblank is over): the new picture stays
+    if (alt_count_ != 0 && (vb_count_ - alt_vb_ - 1u) * presents_per_vb_ >= alt_count_ && vb_count_ - alt_vb_ > 1u) alt_count_ = 0;
 }
 
 void* PsxGpu::display_picture_view() const {
     if (!hr_ || hr_scale_ <= 1u) return nullptr;
-    if (alt_shown_) {
-        if (void* v = hr_->gpu_alt_picture_view()) return v;
+    const u32 slot = alt_slot_now();
+    if (slot < alt_count_) {
+        if (void* v = hr_->gpu_alt_picture_view(slot)) return v;
     }
     return hr_->gpu_picture_view();
 }
@@ -1372,7 +1488,7 @@ void PsxGpu::interp_write(s32 x1, s32 y1, s32 x2, s32 y2) {
 void PsxGpu::interp_on_swap() {
     const u32 interval = vb_count_ - last_swap_vb_;
     last_swap_vb_ = vb_count_;
-    alt_shown_ = false;
+    alt_count_ = 0;
     if (!interp_on_ || hr_scale_ <= 1u || !hr_) {
         interp_clear();
         return;
@@ -1389,8 +1505,11 @@ void PsxGpu::interp_on_swap() {
     // picture shown for the vblank before the new one. It is where things were one vblank before
     // the new picture: back from it by 1/interval of the way (halfway for the usual 2), so every
     // new picture comes exactly one vblank later and the motion keeps its pace through slowdowns.
+    // With m presents per vblank (high refresh rate screens) a 2-vblank picture gets 2m-1
+    // in-between pictures, back by (2m-1)/2m ... 1/2m, and the new picture comes with the last
+    // present of its second vblank (even steps, (m-1)/m vblank later); other intervals get m
+    // pictures in the vblank before the new one.
     const bool usable = interval >= 2u && interval <= 4u && rec_prev_.safe && rec_cur_.safe && !rec_prev_.ops.empty() && !rec_cur_.ops.empty();
-    const float back = usable ? 1.0f / static_cast<float>(interval) : 0.5f;
     if (usable) {
         struct Ref {
             const HrPrim* p;
@@ -1485,7 +1604,9 @@ void PsxGpu::interp_on_swap() {
                 }
             }
         }
-        std::vector<u32> prim_first(0);  // Index of the first corner of each polygon, filled in order
+        // Depth each corner goes to in the previous picture (NaN: none); moves below are the whole
+        // way back to the previous picture, scaled per in-between picture at the end
+        std::vector<float> corner_fz_to(corner_group.size(), std::numeric_limits<float>::quiet_NaN());
         u32 corner_pos = 0;        u32 total = 0, matched = 0;
         for (std::size_t o = 0; o < mid.size(); ++o) {
             HrOp& op = mid[o];
@@ -1560,10 +1681,10 @@ void PsxGpu::interp_on_swap() {
                 for (int v = 0; v < 3; ++v) {
                     GpuVertex& b = q.v[v];
                     Group& m = groups[corner_group[c0 + static_cast<u32>(v)]];
-                    m.dx += (ax[v] - vpos_x(b)) * back;
-                    m.dy += (ay[v] - vpos_y(b)) * back;
+                    m.dx += ax[v] - vpos_x(b);
+                    m.dy += ay[v] - vpos_y(b);
                     ++m.n;
-                    if (a.v[v].exact && b.exact) b.fz = b.fz + (a.v[v].fz - b.fz) * back;
+                    if (a.v[v].exact && b.exact) corner_fz_to[c0 + static_cast<u32>(v)] = a.v[v].fz;
                 }
             }
         }
@@ -1595,39 +1716,72 @@ void PsxGpu::interp_on_swap() {
                 corner_pos += 3u;
             }
         }
-        // Place every corner of a group with a move at the group's mean position plus that move; a
-        // polygon with no such corner stays where it is
+        // Every corner of a group with a move goes to the group's mean position plus that move
+        // (scaled by how far back the picture is); a polygon with no such corner stays where it is
+        struct CornerMove { float bx = 0.0f, by = 0.0f, dx = 0.0f, dy = 0.0f; bool moved = false; };
+        std::vector<CornerMove> moves(corner_group.size());
         corner_pos = 0;
         for (std::size_t o = 0; o < mid.size(); ++o) {
-            HrOp& op = mid[o];
+            const HrOp& op = mid[o];
             for (std::size_t i = 0; i < op.prims.size() && !op.fill; ++i) {
-                HrPrim& q = op.prims[i];
-                if (q.is_rect) continue;
+                if (op.prims[i].is_rect) continue;
                 const s32 ox = rec_cur_.offs[o][i][0], oy = rec_cur_.offs[o][i][1];
                 for (int v = 0; v < 3; ++v) {
                     const Group& g = groups[corner_group[corner_pos + static_cast<u32>(v)]];
-                    float dx, dy;
-                    if (g.n != 0)       { dx = g.dx / static_cast<float>(g.n);  dy = g.dy / static_cast<float>(g.n); }
-                    else if (g.fn != 0) { dx = g.fdx / static_cast<float>(g.fn); dy = g.fdy / static_cast<float>(g.fn); }
+                    CornerMove& c = moves[corner_pos + static_cast<u32>(v)];
+                    if (g.n != 0)       { c.dx = g.dx / static_cast<float>(g.n);  c.dy = g.dy / static_cast<float>(g.n); }
+                    else if (g.fn != 0) { c.dx = g.fdx / static_cast<float>(g.fn); c.dy = g.fdy / static_cast<float>(g.fn); }
                     else continue;
-                    GpuVertex& b = q.v[v];
-                    const float mx = g.mx / static_cast<float>(g.members) - static_cast<float>(ox) + dx;
-                    const float my = g.my / static_cast<float>(g.members) - static_cast<float>(oy) + dy;
-                    if (!b.exact) b.fz = 0.0f;
-                    b.exact = true;
-                    b.fx = mx;
-                    b.fy = my;
-                    b.x = static_cast<s32>(std::floor(mx));
-                    b.y = static_cast<s32>(std::floor(my));
+                    c.bx = g.mx / static_cast<float>(g.members) - static_cast<float>(ox);
+                    c.by = g.my / static_cast<float>(g.members) - static_cast<float>(oy);
+                    c.moved = true;
                 }
                 corner_pos += 3u;
             }
         }
+        const auto build = [&](float back) {
+            std::vector<HrOp> ops = mid;
+            u32 cp = 0;
+            for (HrOp& op : ops) {
+                for (std::size_t i = 0; i < op.prims.size() && !op.fill; ++i) {
+                    HrPrim& q = op.prims[i];
+                    if (q.is_rect) continue;
+                    for (int v = 0; v < 3; ++v, ++cp) {
+                        GpuVertex& b = q.v[v];
+                        const float fz_to = corner_fz_to[cp];
+                        if (!std::isnan(fz_to)) b.fz = b.fz + (fz_to - b.fz) * back;
+                        const CornerMove& c = moves[cp];
+                        if (!c.moved) continue;
+                        const float x = c.bx + c.dx * back, y = c.by + c.dy * back;
+                        if (!b.exact) b.fz = 0.0f;
+                        b.exact = true;
+                        b.fx = x;
+                        b.fy = y;
+                        b.x = static_cast<s32>(std::floor(x));
+                        b.y = static_cast<s32>(std::floor(y));
+                    }
+                }
+            }
+            return ops;
+        };
         // Too little found again: a scene change, shown as it is
-        if (total > 0 && matched * 2 >= total && hr_->render_alternate(mid, vram_.data())) {
-            alt_shown_  = true;
-            alt_end_vb_ = vb_count_ + 2; // Shown at the next presented vblank, then the new picture
-            ++interp_count_;
+        if (total > 0 && matched * 2 >= total) {
+            const u32 m = presents_per_vb_;
+            const u32 count = std::min(interval == 2u ? 2u * m - 1u : m, HrBackend::MAX_ALT);
+            u32 made = 0;
+            for (u32 k = 0; k < count; ++k) {
+                const float back = interval == 2u ? 1.0f - static_cast<float>(k + 1u) / static_cast<float>(2u * m)
+                                                  : (1.0f - static_cast<float>(k) / static_cast<float>(m)) / static_cast<float>(interval);
+                if (!hr_->render_alternate(build(back), vram_.data(), k)) break;
+                ++made;
+            }
+            if (made > 0) {
+                alt_count_ = made;
+                alt_vb_    = vb_count_; // Shown from the next presented vblank on, then the new picture
+                ++interp_count_;
+            } else {
+                ++interp_skipped_;
+            }
         } else {
             ++interp_skipped_;
         }
@@ -1640,7 +1794,7 @@ void PsxGpu::interp_on_swap() {
 
 bool PsxGpu::dump_interpolated_ppm(const std::filesystem::path& path) {
     if (!hr_ || hr_scale_ <= 1u) return false;
-    const std::vector<u32>* pic = hr_->alt_picture();
+    const std::vector<u32>* pic = hr_->alt_picture(std::min(alt_slot_now(), alt_count_ > 0u ? alt_count_ - 1u : 0u));
     const u32 s = hr_scale_, hw = VRAM_WIDTH * s, hh = VRAM_HEIGHT * s;
     if (!pic || pic->size() != static_cast<std::size_t>(hw) * hh) return false;
     std::ofstream out(path, std::ios::binary);

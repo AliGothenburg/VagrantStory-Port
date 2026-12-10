@@ -80,9 +80,13 @@ struct GameSettings {
     bool rumble         = true;   // DualShock vibration (XInput controllers)
     int  rumble_strength = 100;   // Vibration strength in percent (one of RUMBLE_STRENGTHS)
     bool free_camera    = true;   // Right stick turns / tilts the field camera (vsport/free_camera.hpp)
+    bool analog_walk    = true;   // Left stick walks at any angle, not only 8 directions (vsport/analog_walk.hpp)
     bool instant_text   = false;  // Dialogue text shown at once instead of letter by letter (vsport/instant_text.hpp)
     bool show_launcher  = true;   // Show this window on every start (Shift forces it)
     bool show_fps       = false;  // Speed line in the top right corner (F9 in the game)
+    bool high_refresh   = true;   // 120 Hz+ screens: several in-between pictures per game frame (with frame_interp)
+    int  cutscene_speed = 1;      // Cutscenes run 1 (normal), 2 or 3 times as fast (not while a button is held)
+    bool show_timer     = false;  // The game's play time in the top right corner (speedruns; European disc)
     int  touch_controls = 0;      // On-screen buttons (SDL host): 0 = when the screen is touched, 1 = always, 2 = never
     int  language       = 0;      // Texts: 0 = follow the system, 1 = English, 2 = Turkish (vsport/i18n.hpp)
     pad::ButtonMap pad_map = pad::default_button_map(); // Controller button remap

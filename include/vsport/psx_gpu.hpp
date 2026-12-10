@@ -6,6 +6,7 @@
 #include "vsport/types.hpp"
 
 #include <array>
+#include <atomic>
 #include <filesystem>
 #include <memory>
 #include <unordered_map>
@@ -54,12 +55,12 @@ public:
     [[nodiscard]] u32 display_vram_y() const noexcept { return disp_vram_y_; }
     [[nodiscard]] u32 display_width() const noexcept { return disp_width_; }
     [[nodiscard]] u32 display_height() const noexcept { return disp_height_; }
-    [[nodiscard]] bool is_24bit_display() const noexcept { return (gpustat_ & (1u << 21)) != 0; }
+    [[nodiscard]] bool is_24bit_display() const noexcept { return (stat() & (1u << 21)) != 0; }
     // GP1(03h): the game can switch the video output off (the TV then shows black), e.g. while it
     // prepares VRAM for a movie
-    [[nodiscard]] bool display_enabled() const noexcept { return (gpustat_ & (1u << 23)) == 0; }
+    [[nodiscard]] bool display_enabled() const noexcept { return (stat() & (1u << 23)) == 0; }
     // GP1(08h) bit 3 -> GPUSTAT bit 20: 0 = NTSC (60 Hz), 1 = PAL (50 Hz)
-    [[nodiscard]] bool is_pal() const noexcept { return (gpustat_ & (1u << 20)) != 0; }
+    [[nodiscard]] bool is_pal() const noexcept { return (stat() & (1u << 20)) != 0; }
 
     static constexpr u32 MAX_INTERNAL_SCALE = 8;
     // Internal resolution upscaling (1 = native, 2..6 = N x). The upscaled copy is display-only:
@@ -108,7 +109,12 @@ public:
     void set_frame_interpolation(bool on);
     [[nodiscard]] bool frame_interpolation() const noexcept { return interp_on_; }
     void on_vblank() noexcept; // Called by the runtime at every vblank
-    [[nodiscard]] bool showing_interpolated() const noexcept { return alt_shown_; }
+    // High refresh rate screens: the host presents m pictures per vblank (1..4) and says which one
+    // comes next; a 2-vblank picture then gets 2m-1 in-between pictures spread evenly (m = 1: one)
+    void set_presents_per_vblank(u32 m) noexcept { presents_per_vb_ = m < 1u ? 1u : (m > 4u ? 4u : m); }
+    [[nodiscard]] u32 presents_per_vblank() const noexcept { return presents_per_vb_; }
+    void set_present_sub(u32 j) noexcept { present_sub_ = j; }
+    [[nodiscard]] bool showing_interpolated() const noexcept { return alt_slot_now() < alt_count_; }
     // Graphics card view of the picture to present now (main or in-between); null without one
     [[nodiscard]] void* display_picture_view() const;
     // The in-between picture of the display area as a PPM (diagnostics)
@@ -117,6 +123,10 @@ public:
     // New pictures the game has shown (display start moved to the other buffer): its own frame rate
     [[nodiscard]] u64 display_swaps() const noexcept { return display_swaps_; }
     [[nodiscard]] u64 interp_skipped() const noexcept { return interp_skipped_; }
+    // Profiling builds (VSPORT_PROFILE): time per kind of GP0 work: 0 polygons, 1 lines,
+    // 2 rectangles, 3 fills, 4 VRAM copies, 5 CPU->VRAM upload words, 6 upload tracking, 7 other
+    struct Profile { u64 ns[8]{}; u64 count[8]{}; u64 tri_pixels = 0, tri_rows = 0, tris = 0; };
+    Profile prof_;
     // Texture replacement packs / texture dumps in the upscaled picture (null = off)
     void set_texture_replacer(TextureReplacer* r) noexcept { texrep_ = r; }
     // Diagnostics: textured primitives looked at for replacement / found inside one intact upload
@@ -206,9 +216,15 @@ private:
     bool keep_picture_on_load_ = false;
     float snap_rim_dx_ = 1.0f, snap_rim_dy_ = -1.0f; // Runahead copy of rim_dx_ / rim_dy_
     RecFrame rec_cur_, rec_prev_;
-    u32 vb_count_ = 0, last_swap_vb_ = 0, alt_end_vb_ = 0;
+    u32 vb_count_ = 0, last_swap_vb_ = 0;
     u64 display_swaps_ = 0;
-    bool alt_shown_ = false;
+    // In-between pictures of the last swap: alt_count_ of them from vblank alt_vb_ on, one per
+    // present (presents_per_vb_ per vblank); the new picture follows them
+    u32 alt_count_ = 0, alt_vb_ = 0, presents_per_vb_ = 1, present_sub_ = 0;
+    [[nodiscard]] u32 alt_slot_now() const noexcept {
+        const u32 since = vb_count_ - alt_vb_;
+        return (since > 0u ? since - 1u : 0u) * presents_per_vb_ + std::min(present_sub_, presents_per_vb_ - 1u);
+    }
     u64 interp_count_ = 0, interp_skipped_ = 0;
     s32 batch_x1_ = 0, batch_y1_ = 0, batch_x2_ = -1, batch_y2_ = -1; // Union of queued drawing areas
     // VRAM cells (64x16 px; row = y/16, bit = x/64) that queued primitives read as textures / CLUTs
@@ -230,7 +246,13 @@ private:
     u32 gpuread_latch_ = 0;
 
     // Drawing environment registers
-    u32 gpustat_     = 0x14802000u; // Ready for cmd, DMA, VRAM, interlaced field bit
+    // Ready for cmd, DMA, VRAM, interlaced field bit. Atomic: read by the emulation while the drawing
+    // thread (PsxRuntime::set_gpu_thread) may change the draw mode bits
+    std::atomic<u32> gpustat_{0x14802000u};
+    // Plain loads / stores (relaxed): one writer at a time, readers only need some recent value;
+    // no read-modify-write instructions (costly on ARM and in emulators)
+    [[nodiscard]] u32 stat() const noexcept { return gpustat_.load(std::memory_order_relaxed); }
+    void stat_set(u32 v) noexcept { gpustat_.store(v, std::memory_order_relaxed); }
     mutable u32 stat_toggle_ = 0; // Interlace bit 31, flipped on every GPUSTAT read
     u16 texpage_     = 0;
     u32 texwin_      = 0; // GP0(E2h) texture window: mask X/Y, offset X/Y (5 bits each)

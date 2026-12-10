@@ -428,6 +428,62 @@ int main() {
         }
     }
 
+    // High refresh rate (2 presents per vblank): a 2-vblank frame gets 3 in-between pictures with
+    // the triangle at 50, 60 and 70 (a quarter of the way each), shown at the first three
+    // presents of the next two vblanks; the new picture comes with the fourth
+    {
+        PsxGpu g;
+        g.set_internal_scale(S);
+        std::string err;
+        auto b = make_d3d11_hr_backend(warp.dev, &err);
+        if (b) {
+            g.set_hr_backend(std::move(b));
+            g.set_frame_interpolation(true);
+            g.set_presents_per_vblank(2);
+            Rng rng{12u};
+            std::vector<u32> init;
+            setup(init, rng);
+            for (u32 w : init) g.write_gp0(w);
+            g.write_gp1(0x05000000u | (256u << 10));
+            const auto frame = [&](s32 buf_x, s32 tri_x) {
+                g.write_gp0(0xE3000000u | static_cast<u32>(buf_x));
+                g.write_gp0(0xE4000000u | (239u << 10) | static_cast<u32>(buf_x + 319));
+                g.write_gp0(0xE5000000u | static_cast<u32>(buf_x));
+                g.write_gp0(0x02000000u);
+                g.write_gp0(xy(buf_x, 0));
+                g.write_gp0((240u << 16) | 320u);
+                g.write_gp0(0x20FFFFFFu);
+                g.write_gp0(xy(tri_x, 50));
+                g.write_gp0(xy(tri_x + 40, 50));
+                g.write_gp0(xy(tri_x, 90));
+                g.write_gp1(0x05000000u | static_cast<u32>(buf_x));
+            };
+            frame(0, 40);
+            g.on_vblank();
+            g.on_vblank();
+            frame(320, 80);
+            const u32 w = PsxGpu::VRAM_WIDTH * S;
+            for (u32 k = 0; k < 3; ++k) {
+                const std::vector<u32>* alt = g.hr_backend()->alt_picture(k);
+                s32 left = -1;
+                for (u32 x = 320 * S; alt && x < 640 * S && left < 0; ++x) {
+                    if (((*alt)[static_cast<std::size_t>(60 * S) * w + x] & 0xFFFFFFu) != 0) left = static_cast<s32>(x / S) - 320;
+                }
+                const s32 expected = 50 + 10 * static_cast<s32>(k);
+                std::printf("  120 Hz in-between picture %u%*s triangle at x %d (expected %d)\n", k + 1, 12, "", left, expected);
+                CHECK(left >= expected - 1 && left <= expected + 1, "120 Hz in-between " << k << ": triangle at x " << left << ", expected " << expected);
+            }
+            g.on_vblank();
+            g.set_present_sub(0); CHECK(g.showing_interpolated(), "120 Hz: present 1 must be in-between");
+            g.set_present_sub(1); CHECK(g.showing_interpolated(), "120 Hz: present 2 must be in-between");
+            g.on_vblank();
+            g.set_present_sub(0); CHECK(g.showing_interpolated(), "120 Hz: present 3 must be in-between");
+            g.set_present_sub(1); CHECK(!g.showing_interpolated(), "120 Hz: present 4 must be the new picture");
+            g.on_vblank();
+            g.set_present_sub(0); CHECK(!g.showing_interpolated(), "120 Hz: the new picture must stay");
+        }
+    }
+
     if (g_failures == 0) {
         std::printf("[PASS] Graphics card and CPU renderers give the same result.\n");
         return 0;

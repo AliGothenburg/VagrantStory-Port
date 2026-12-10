@@ -74,6 +74,10 @@ struct Win32GamepadInput::Impl {
     void take_right(float x, float y) {
         if (x * x + y * y > rx * rx + ry * ry) { rx = x; ry = y; }
     }
+    float lx = 0.0f, ly = 0.0f; // Left stick, +y down (analog walking)
+    void take_left(float x, float y) {
+        if (x * x + y * y > lx * lx + ly * ly) { lx = x; ly = y; }
+    }
 
     // DirectInput (first non-XInput game controller)
     IDirectInput8W* di = nullptr;
@@ -194,6 +198,7 @@ struct Win32GamepadInput::Impl {
         const auto axis = [&](int i) { return di_axis_ok[i] ? v[i] : 0.0f; };
         take_right(axis(0), axis(1)); // Z / Rz
         take_right(axis(2), axis(3)); // Rx / Ry
+        take_left(js.lX / 1000.0f, js.lY / 1000.0f);
         return pad::map_dinput(static_cast<u32>(js.rgdwPOV[0]), js.lX, js.lY,
                                js.rgbButtons, sizeof(js.rgbButtons));
     }
@@ -219,6 +224,7 @@ struct Win32GamepadInput::Impl {
                 const XINPUT_GAMEPAD& g = st.Gamepad;
                 pressed |= pad::map_xinput(g.wButtons, g.bLeftTrigger, g.bRightTrigger, g.sThumbLX, g.sThumbLY);
                 take_right(static_cast<float>(g.sThumbRX) / 32767.0f, -static_cast<float>(g.sThumbRY) / 32767.0f); // XInput: +Y up
+                take_left(static_cast<float>(g.sThumbLX) / 32767.0f, -static_cast<float>(g.sThumbLY) / 32767.0f);
             } else {
                 if (xi_connected[slot]) {
                     xi_connected[slot] = false;
@@ -265,12 +271,18 @@ void Win32GamepadInput::shutdown() {
 u16 Win32GamepadInput::poll() {
     const ULONGLONG now = GetTickCount64();
     impl_->rx = impl_->ry = 0.0f;
+    impl_->lx = impl_->ly = 0.0f;
     return pad::apply_button_map(static_cast<u16>(impl_->poll_xinput(now) | impl_->poll_dinput(now)), map_);
 }
 
 void Win32GamepadInput::right_stick(float& x, float& y) const noexcept {
     x = impl_->rx;
     y = impl_->ry;
+}
+
+void Win32GamepadInput::left_stick(float& x, float& y) const noexcept {
+    x = impl_->lx;
+    y = impl_->ly;
 }
 
 void Win32GamepadInput::set_log(void (*fn)(const char*)) noexcept { impl_->log = fn; }
@@ -306,6 +318,7 @@ bool Win32GamepadInput::initialize(void*) { return false; }
 void Win32GamepadInput::shutdown() {}
 u16 Win32GamepadInput::poll() { return 0; }
 void Win32GamepadInput::right_stick(float& x, float& y) const noexcept { x = y = 0.0f; }
+void Win32GamepadInput::left_stick(float& x, float& y) const noexcept { x = y = 0.0f; }
 void Win32GamepadInput::set_log(void (*)(const char*)) noexcept {}
 void Win32GamepadInput::set_rumble(bool, u8) {}
 void Win32GamepadInput::set_rumble_strength(int) noexcept {}

@@ -37,7 +37,11 @@ void PsxGpu::serialize(StateIO& io) {
     io.pod(in_polyline_);
     io.pod(xfer_x_); io.pod(xfer_y_); io.pod(xfer_w_); io.pod(xfer_h_); io.pod(xfer_cx_); io.pod(xfer_cy_);
     io.pod(gpuread_latch_);
-    io.pod(gpustat_);
+    {
+        u32 st = stat(); // Atomic (read without waiting for the drawing thread)
+        io.pod(st);
+        stat_set(st);
+    }
     io.pod(texpage_);
     io.pod(texwin_);
     io.pod(clip_x1_); io.pod(clip_y1_); io.pod(clip_x2_); io.pod(clip_y2_);
@@ -154,12 +158,14 @@ void PsxRuntime::runahead_snapshot(bool restore) {
         pgxp_.prune();
         pgxp_snap_ = pgxp_;
     }
+    gpu_sync();
     gpu_.picture_snapshot(restore);
 }
 
 bool PsxRuntime::load_state_fast(const std::vector<u8>& data, CpuContext& ctx) {
     StateIO io(data);
     fast_load_ = true;
+    gpu_sync();
     gpu_.set_keep_picture_on_load(true);
     serialize_state(io, ctx);
     gpu_.set_keep_picture_on_load(false);
@@ -168,6 +174,7 @@ bool PsxRuntime::load_state_fast(const std::vector<u8>& data, CpuContext& ctx) {
 }
 
 void PsxRuntime::serialize_state(StateIO& io, CpuContext& ctx) {
+    gpu_sync(); // Drawing thread: everything queued is drawn before the GPU is saved or replaced
     io.tag(STATE_MAGIC);
     io.tag(STATE_VERSION);
     u32 ram_size = static_cast<u32>(ram_.size());

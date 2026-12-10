@@ -81,6 +81,11 @@ u32 FreeCamera::scene_flag(PsxRuntime& rt) {
     return 0;
 }
 
+bool FreeCamera::in_cutscene(PsxRuntime& rt) {
+    const u32 flag = scene_flag(rt);
+    return flag != 0 && rt.read8(flag) == 1u && rt.read8(flag - 2u) == 0u;
+}
+
 float FreeCamera::shape(float raw, float dead_zone) noexcept {
     const float a = std::fabs(raw);
     if (a <= dead_zone) return 0.0f;
@@ -102,14 +107,25 @@ const char* FreeCamera::status_text(Status s) noexcept {
     return "?";
 }
 
-bool FreeCamera::apply(PsxRuntime& rt, float stick_x, float stick_y, u32 fps) {
-    status_ = Status::Idle;
-    if (stick_x == 0.0f && stick_y == 0.0f) return false;
+bool FreeCamera::field_view(PsxRuntime& rt, View& out) {
+    if (!field_ok(rt)) return false;
+    out.yaw   = static_cast<s32>(rt.read32(camera_ + 0x14u)); // Where an L1/R1 turn is heading
+    out.pitch = static_cast<s32>(rt.read32(camera_ + 0x04u));
+    return true;
+}
+
+void FreeCamera::set_view(PsxRuntime& rt, const View& v) {
+    if (camera_ == 0 || camera_at(rt, sig_addr_) != camera_) return; // Engine swapped meanwhile
+    rt.write32(camera_ + 0x00u, static_cast<u32>(v.yaw));
+    rt.write32(camera_ + 0x14u, static_cast<u32>(v.yaw));
+    rt.write32(camera_ + 0x04u, static_cast<u32>(v.pitch));
+}
+
+bool FreeCamera::field_ok(PsxRuntime& rt) {
     if (!supported(rt)) {
         status_ = Status::OtherProgram;
         return false;
     }
-
     // Field camera only: active flag set, a valid pointer next to it and a sane distance
     const u32 active = rt.read32(camera_ + 0x1Cu);
     const u32 ptr    = rt.read32(camera_ + 0x2Cu);
@@ -125,6 +141,13 @@ bool FreeCamera::apply(PsxRuntime& rt, float stick_x, float stick_y, u32 fps) {
         status_ = Status::Scene;
         return false;
     }
+    return true;
+}
+
+bool FreeCamera::apply(PsxRuntime& rt, float stick_x, float stick_y, u32 fps) {
+    status_ = Status::Idle;
+    if (stick_x == 0.0f && stick_y == 0.0f) return false;
+    if (!field_ok(rt)) return false;
 
     const float per_frame = 1.0f / static_cast<float>(fps == 0 ? 60u : fps);
     bool moved = false;

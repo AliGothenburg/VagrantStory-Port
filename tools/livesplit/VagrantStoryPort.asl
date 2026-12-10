@@ -5,10 +5,11 @@
 // resets when the play time goes back to zero (a new game).
 //
 // The port keeps a small block in VagrantStory.exe that says where the PS1 RAM is (see
-// g_livesplit in tools/vs_host.cpp). The play time address is known for the European release
-// (SLES-02754) only; splits for bosses / rooms are not added yet.
+// g_livesplit in tools/vs_host.cpp). Works with the European (SLES-02754) and US (SLUS-01040)
+// releases; splits for bosses / rooms are not added yet.
 //
-// Play time at 0x800615EC (EU): bytes frames, seconds, minutes, hours (frames count to 50).
+// Play time: bytes frames, seconds, minutes, hours. EU 0x800615EC (frames count to 50),
+// US 0x80061074 (frames count to 60); both read from the game's play time counting function.
 
 state("VagrantStory") {}
 
@@ -30,9 +31,13 @@ init {
 update {
     vars.Ram = (IntPtr)memory.ReadValue<long>((IntPtr)vars.Info + 16);
     vars.Disc = memory.ReadString((IntPtr)vars.Info + 32, 16) ?? "";
-    if (vars.Ram == IntPtr.Zero || vars.Disc != "SLES-02754") return false; // Disc not started, or another release
-    var t = memory.ReadBytes((IntPtr)vars.Ram + 0x615EC, 4);
-    vars.PlayTime = new TimeSpan(0, t[3], t[2], t[1], t[0] * 20); // 50 frames per second
+    int at, fps;
+    if (vars.Disc == "SLES-02754")      { at = 0x615EC; fps = 50; }
+    else if (vars.Disc == "SLUS-01040") { at = 0x61074; fps = 60; }
+    else return false; // Disc not started, or another release
+    if (vars.Ram == IntPtr.Zero) return false;
+    var t = memory.ReadBytes((IntPtr)vars.Ram + at, 4);
+    vars.PlayTime = new TimeSpan(0, t[3], t[2], t[1], t[0] * 1000 / fps);
 }
 
 start {

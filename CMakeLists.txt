@@ -21,6 +21,7 @@ add_library(vsport_core STATIC
     src/cheats.cpp
     src/free_camera.cpp
     src/instant_text.cpp
+    src/analog_walk.cpp
     src/i18n.cpp
     src/texture_replace.cpp
     src/psx_exe.cpp
@@ -43,11 +44,34 @@ option(VSPORT_RESEARCH "Research build: RAM write watch (VSPORT_WATCH / VSPORT_W
 if(VSPORT_RESEARCH)
     target_compile_definitions(vsport_core PUBLIC VSPORT_RESEARCH=1)
 endif()
+option(VSPORT_PROFILE "Profiling build: time spent in GPU DMA and SPU synthesis (PsxRuntime::profile)" OFF)
+if(VSPORT_PROFILE)
+    target_compile_definitions(vsport_core PUBLIC VSPORT_PROFILE=1)
+endif()
 # PNG reading / writing for texture packs outside Windows (stb, public domain)
 target_include_directories(vsport_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
 if(NOT MSVC)
     find_package(Threads REQUIRED)
     target_link_libraries(vsport_core PUBLIC Threads::Threads)
+endif()
+
+if(NINTENDO_SWITCH)
+    # Switch homebrew (devkitPro's devkitA64 + libnx CMake toolchain): only the game, as an .nro
+    add_executable(VagrantStory tools/switch_host.cpp)
+    target_link_libraries(VagrantStory PRIVATE vsport_core)
+    if(VSPORT_LINK_AOT AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/generated_recomp/vs_aot_registry.cpp")
+        # Own builds only: the compiled game code comes from the user's own disc
+        file(GLOB VSPORT_AOT_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/generated_recomp/*.cpp")
+        add_library(vsport_aot STATIC ${VSPORT_AOT_SOURCES})
+        target_link_libraries(vsport_aot PUBLIC vsport_core)
+        target_include_directories(vsport_aot PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/generated_recomp")
+        target_compile_options(vsport_aot PRIVATE -w)
+        target_link_libraries(VagrantStory PRIVATE vsport_aot)
+        target_compile_definitions(VagrantStory PRIVATE VSPORT_HAS_AOT_MODULES=1)
+    endif()
+    nx_generate_nacp(VagrantStory.nacp NAME "Vagrant Story" AUTHOR "VagrantStory-Port" VERSION "0.5.0")
+    nx_create_nro(VagrantStory NACP VagrantStory.nacp)
+    return()
 endif()
 
 if(NOT ANDROID)

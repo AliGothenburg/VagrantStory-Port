@@ -96,7 +96,9 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
     mantığı 25 fps çalışmaya devam eder). Bunun bedeli, yeni karenin 1 vblank (20 ms) geç
     görünmesidir. Oyun yavaşlayınca (3 vblank'te bir yeni kare) ya da bir kareyi 4 vblank gösterince
     (açılış yazıları) ara kare, nesnelerin yeni kareden bir vblank önceki yerini gösterir; böylece her
-    kare yine tam 1 vblank geç gelir ve hareket temposunu korur. Sahne değişimlerinde, oyunun daha da
+    kare yine tam 1 vblank geç gelir ve hareket temposunu korur. 120 Hz ve daha hızlı ekranlarda
+    (oyun içi menüde **120 Hz+ ekranlar**, varsayılan açık) her yeni kareye çeyrek aralıklı 3 ara
+    kare yapılır ve oyunun yenileme hızının iki katında gösterilir (240 Hz'de 4 kat: 7 ara kareye kadar). Sahne değişimlerinde, oyunun daha da
     yavaşladığı anlarda, videolarda ve iki kare
     arasında bulunamayan ya da çok uzağa sıçrayan poligonlarda ara kare yapılmaz; o poligonlar
     yeni karedeki yerinde çizilir. Yeni karede birbirine değen köşeler ara karede de birleşik
@@ -136,7 +138,8 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
   - **LiveSplit (speedrun):** `tools/livesplit/VagrantStoryPort.asl`, LiveSplit'e oyunun kendi oyun
     süresini (oyun içi süre) veren ve yeni oyunda sıfırlayan bir otomatik bölücüdür. LiveSplit'te
     Edit Layout → Control → Scriptable Auto Splitter ile ekleyin ve Game Time ile karşılaştırın.
-    Şimdilik yalnızca Avrupa sürümü; boss / oda bölmeleri henüz yok.
+    Avrupa ve ABD sürümleriyle çalışır; boss / oda bölmeleri henüz yok. LiveSplit olmadan da oyun içi
+    menüdeki **Oyun süresi (speedrun)** aynı süreyi sağ üst köşede gösterir (ini'de `show_timer=1`).
   - **ABD sürümü:** SLUS-01040 diski de çalışır (60 Hz, `.sbi` gerekmez). Derlenmiş oyun kodu Avrupa
     sürümünden üretildiği için ABD sürümü yorumlayıcıyla çalışır: 4× ekran kartı çiziminde
     saniyede 84–103 kare (gereken 60). Gecikme azaltma bu sürümde gerçek zamana yetişmez.
@@ -175,8 +178,8 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
 - Oyun içinde **F11** / **Alt+Enter** tam ekran, **F4** filtre, **F3** görüntü oranı (sırayla),
   **Shift+F3** 3D genişletme, **M** ses, **F1** (kolda **L3 + R3**) oyun içi menü (açıkken oyun
   bekler: anlık kayıt / yükleme, yuva, görüntü oranı, 3D genişletme, görüntü filtresi, iç
-  çözünürlük, ara kare, renk filtresi, diyalog yazısı, PAL 60 Hz, ses düzeyi, hız satırı, ekran görüntüsü için HUD'u gizleme, çıkış;
-  değişiklikler anında uygulanır ve saklanır), **F12** ekran görüntüsü: bildirimler olmadan, PNG olarak exe'nin yanındaki `screenshots` klasörüne, **F9** sağ üst köşede hız satırı (ekrana gelen kare/s,
+  çözünürlük, ara kare, renk filtresi, diyalog yazısı, ara sahne hızı (2× / 3×; bir tuş basılıyken hızlanmaz), PAL 60 Hz, ses düzeyi, hız satırı, oyun süresi, fotoğraf modu, ekran görüntüsü için HUD'u gizleme, çıkış;
+  değişiklikler anında uygulanır ve saklanır), **P** fotoğraf modu (yalnızca alanda yürürken: oyun durur, sağ çubuk ya da J/L/I/K kamerayı döndürür ve eğer, HUD gizlenir, F12 resmi kaydeder, Start ya da P çıkar), **F12** ekran görüntüsü: bildirimler olmadan, PNG olarak exe'nin yanındaki `screenshots` klasörüne, **F9** sağ üst köşede hız satırı (ekrana gelen kare/s,
   oyunun kendi kare hızı, emülasyon hızı); bu değişiklikler de kaydedilir. **Esc** çıkış (onay
   sorulur). Başarım bildirimlerinde ikinci satırda başarımın neyle açıldığı yazar; sayaçlı
   başarımların ilerlemesi ("5/10" gibi) kısa süre gösterilir.
@@ -257,6 +260,16 @@ eklensin mi?" diye sorar. Onaylarsanız ana ekranda bu resimle oyunu açan bir k
 `kapak.png` olarak uygulama klasörüne kaydedilir; kısayol menüdeki **Ana ekran simgesi** ile
 yeniden istenebilir.
 
+### Nintendo Switch (deneysel)
+
+`tools/switch_host.cpp`, özel yazılımlı (CFW) Switch için ilk homebrew sürümüdür. Henüz gerçek bir
+Switch'te çalıştırılmadı; Ryujinx emülatöründe yorumlayıcıyla saniyede yaklaşık 35 kare (kendi
+diskinizden derlenmiş, paylaşılamayan oyun koduyla 50–56) gidiyor, bu yüzden ses hâlâ bozuluyor.
+Henüz indirilebilir dosyası yok. devkitPro'nun `devkitpro/devkita64` Docker imajıyla derlenir
+(`/opt/devkitpro/portlibs/switch/bin` içindeki `aarch64-none-elf-cmake`, ardından `cmake --build`);
+`VagrantStory.nro`'yu `.cue` / `.bin` (PAL için `.sbi`) dosyalarıyla SD kartta
+`/switch/VagrantStory/` klasörüne koyun. Hız oradaki `log.txt`'ye yazılır; **+** ve **−** birlikte
+basılı tutulunca çıkar. Çizim ayrı bir çekirdekte yapılır (orada `gpu_thread_off` dosyası bunu kapatır).
 ## Derleme
 
 ```powershell
@@ -382,7 +395,12 @@ ABD sürümünde (SLUS-01040) bu koruma yoktur.
    oyun alan kamerasını kullanırken değişir (başlık ekranında, ara sahnelerde ve tam ekran menülerde hiçbir şey yapmaz). **Kontroller** sayfasından
    kapatılabilir (`free_camera=0`). Avrupa ve ABD sürümlerinde çalışır.
 
+   **Analog yürüme:** Oyunun kendisi yalnızca 8 yön okur; sol çubuk yarıdan fazla itildiğinde
+   Ashley çubuğun tam açısında yürür ve o yöne bakar (yürüme hızı aynı kalır). D-pad ve klavye
+   yine 8 yönde yürütür. Oyun içi menüdeki **Sol çubukla yürüme** ile açılıp kapanır
+   (`analog_walk=0` / `1`; Geliştirilmiş hazır ayarda açık).
+
    Kontrolcü tuşları ayar penceresindeki **Kontroller** sayfasından değiştirilebilir
    (`VagrantStory.ini` içinde `pad_cross=circle` gibi satırlar olarak saklanır).
 
-   *Pencere Kısayolları:* `F11` / `Alt+Enter` Tam ekran | `Tab` (basılı tut) Hızlı ileri | `F2` Tam 1024×512 VRAM | `F3` Görüntü oranı (4:3 → 10:7 → 3:2 → 16:10 → 16:9 → 21:9 → 32:9 → doldur) | `Shift+F3` 3D genişletme (GTE) | `F4` HLSL Shader Kipi (Keskin / Bilinear / Trinitron CRT) | `F1` Oyun içi menü | `M` Ses Aç/Kapat | `F9` Hız satırı | `F12` Ekran görüntüsü (PNG) | `Shift+F12` VRAM kaydet (PPM) | `ESC` Çıkış
+   *Pencere Kısayolları:* `F11` / `Alt+Enter` Tam ekran | `Tab` (basılı tut) Hızlı ileri | `F2` Tam 1024×512 VRAM | `F3` Görüntü oranı (4:3 → 10:7 → 3:2 → 16:10 → 16:9 → 21:9 → 32:9 → doldur) | `Shift+F3` 3D genişletme (GTE) | `F4` HLSL Shader Kipi (Keskin / Bilinear / Trinitron CRT) | `F1` Oyun içi menü | `M` Ses Aç/Kapat | `F9` Hız satırı | `P` Fotoğraf modu | `F12` Ekran görüntüsü (PNG) | `Shift+F12` VRAM kaydet (PPM) | `ESC` Çıkış

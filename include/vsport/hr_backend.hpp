@@ -93,14 +93,16 @@ public:
     virtual void clear_depth() {}
     [[nodiscard]] virtual void* gpu_device() { return nullptr; }
     [[nodiscard]] virtual void* gpu_picture_view() { return nullptr; }
-    // Frame interpolation: draws ops over a copy of the picture into a second picture of the same
-    // layout, which the renderer can show instead of the main one. False if not supported.
-    virtual bool render_alternate(const std::vector<HrOp>& ops, const u16* native_vram) { (void)ops; (void)native_vram; return false; }
-    [[nodiscard]] virtual void* gpu_alt_picture_view() { return nullptr; }
+    // Frame interpolation: draws ops over a copy of the picture into an extra picture of the same
+    // layout (slot 0..MAX_ALT-1: several in-between pictures for high refresh rate screens), which
+    // the renderer can show instead of the main one. False if not supported.
+    static constexpr u32 MAX_ALT = 7;
+    virtual bool render_alternate(const std::vector<HrOp>& ops, const u16* native_vram, u32 slot = 0) { (void)ops; (void)native_vram; (void)slot; return false; }
+    [[nodiscard]] virtual void* gpu_alt_picture_view(u32 slot = 0) { (void)slot; return nullptr; }
     // Runahead: keep a copy of the picture (restore = false) or put it back (restore = true)
     virtual void snapshot(bool restore) = 0;
     // The second picture read back (as picture()); null if there is none. Slow: dumps and tests only
-    [[nodiscard]] virtual const std::vector<u32>* alt_picture() { return nullptr; }
+    [[nodiscard]] virtual const std::vector<u32>* alt_picture(u32 slot = 0) { (void)slot; return nullptr; }
 };
 
 [[nodiscard]] std::unique_ptr<HrBackend> make_software_hr_backend();

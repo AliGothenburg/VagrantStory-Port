@@ -1,9 +1,11 @@
 #include "vsport/runtime.hpp"
 #include "vsport/mips_decoder.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 namespace vsport {
 
@@ -83,6 +85,7 @@ void PsxRuntime::reset() {
     scratchpad_.fill(0);
     std::fill(bios_.begin(), bios_.end(), static_cast<u8>(0));
     gte_.reset();
+    gpu_sync();
     gpu_.reset();
     cdrom_.reset();
     cdrom_.attach_disc(disc_);
@@ -430,7 +433,7 @@ u32 PsxRuntime::read_mmio32(u32 paddr) {
         case 0x1F801074u: return i_mask_;
         case 0x1F8010F0u: return dpcr_;
         case 0x1F8010F4u: return dicr_;
-        case 0x1F801810u: return gpu_.read_gpuread();
+        case 0x1F801810u: gpu_sync(); return gpu_.read_gpuread();
         case 0x1F801814u: return gpu_.read_gpustat();
         case 0x1F801820u: return mdec_.read_data();
         case 0x1F801824u: return mdec_.read_status();
@@ -769,10 +772,10 @@ void PsxRuntime::write_mmio32(u32 paddr, u32 val) {
             break;
         }
         case 0x1F801810u:
-            gpu_.write_gp0(val);
+            gpu_gp0(val);
             break;
         case 0x1F801814u:
-            gpu_.write_gp1(val);
+            gpu_gp1(val);
             break;
         case 0x1F801820u:
             mdec_.write_cmd_or_param(val);
@@ -888,6 +891,9 @@ void PsxRuntime::execute_dma(u32 ch) {
         write32(addr, 0x00FFFFFFu);
     } else if (ch == 2) {
         // GPU DMA
+#ifdef VSPORT_PROFILE
+        const ProfileScope prof_gpu(profile_.gpu_ns);
+#endif
         if (sync_mode == 2) {
             u32 addr  = d.madr & 0x1FFFFCu;
             u32 guard = 0;
@@ -895,7 +901,7 @@ void PsxRuntime::execute_dma(u32 ch) {
                 const u32 hdr   = read32(addr);
                 const u32 count = hdr >> 24;
                 for (u32 i = 1; i <= count; ++i) {
-                    gpu_.write_gp0(read32((addr + i * 4u) & 0x1FFFFCu));
+                    gpu_gp0(read32((addr + i * 4u) & 0x1FFFFCu));
                 }
                 const u32 next = hdr & 0x00FFFFFFu;
                 if (next == 0x00FFFFFFu) break;
@@ -908,9 +914,9 @@ void PsxRuntime::execute_dma(u32 ch) {
             u32 addr = d.madr & 0x1FFFFCu;
             for (u32 i = 0; i < total_words; ++i) {
                 if (from_ram) {
-                    gpu_.write_gp0(read32(addr));
+                    gpu_gp0(read32(addr));
                 } else {
-                    write32(addr, gpu_.read_gpuread());
+                    gpu_sync(); write32(addr, gpu_.read_gpuread());
                 }
                 addr = (addr + 4u) & 0x1FFFFCu;
             }
@@ -1054,7 +1060,7 @@ void PsxRuntime::tick_hardware(CpuContext& ctx, u64 elapsed_cycles) {
     if (vblank_accum_ >= VBLANK_PERIOD) {
         vblank_accum_ -= VBLANK_PERIOD;
         ++vblank_frames_;
-        gpu_.on_vblank();
+        gpu_vblank();
         // Save memory card changes to disk once the game has stopped writing for ~0.5 s
         if ((memcards_[0].dirty() || memcards_[1].dirty()) && vblank_frames_ - memcard_last_write_vb_ > 25u) {
             flush_memory_cards();
@@ -1062,7 +1068,7 @@ void PsxRuntime::tick_hardware(CpuContext& ctx, u64 elapsed_cycles) {
         i_stat_ |= (1u << 0); // IRQ0 VBlank
         deliver_kernel_event(0xF0000001u, 0x0002u);
         deliver_kernel_event(0xF2000003u, 0x0002u);
-        gpu_.flush_hr(); // Finish the upscaled picture before the host presents it
+        gpu_flush_hr(); // Finish the upscaled picture before the host presents it
         pgxp_.begin_frame();
         if (on_vblank_) {
             on_vblank_();
@@ -1079,7 +1085,14 @@ void PsxRuntime::tick_hardware(CpuContext& ctx, u64 elapsed_cycles) {
     }
 
     // 3b. SPU 24-Voice Sony ADPCM Synthesizer & IRQ9
+#ifdef VSPORT_PROFILE
+    const u64 spu_t0 = ProfileScope::now_ns();
+    const bool spu_irq = spu_.tick(elapsed_cycles);
+    profile_.spu_ns += ProfileScope::now_ns() - spu_t0;
+    if (spu_irq) {
+#else
     if (spu_.tick(elapsed_cycles)) {
+#endif
         i_stat_ |= (1u << 9); // IRQ9 SPU
         deliver_kernel_event(0xF0000009u, 0x0002u);
     }
@@ -1498,7 +1511,7 @@ bool PsxRuntime::handle_bios_vector(CpuContext& ctx, u32 masked_pc) {
             case 0x44: // FlushCache
                 break;
             case 0x49: // GPU_cw
-                gpu_.write_gp0(a0);
+                gpu_gp0(a0);
                 break;
             case 0x70: // _bu_init
                 deliver_kernel_event(0xF4000001u, 0x0004u);
@@ -1711,7 +1724,103 @@ bool PsxRuntime::handle_bios_vector(CpuContext& ctx, u32 masked_pc) {
 // ---------------------------------------------------------------------------------------------
 
 PsxRuntime::~PsxRuntime() {
+    gpu_worker_.reset(); // Drawing thread stopped before anything it uses goes away
     flush_memory_cards();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drawing thread (set_gpu_thread): one producer (the emulation), one consumer (the drawing)
+// ---------------------------------------------------------------------------------------------
+
+struct PsxRuntime::GpuWorker {
+    static constexpr u32 SIZE = 1u << 17; // Entries (power of two); a frame is far fewer
+    enum : u32 { GP0 = 0, VBLANK = 1, FLUSH_HR = 2, GP1 = 3 };
+    std::vector<u64> ring = std::vector<u64>(SIZE); // (kind << 32) | word
+    std::atomic<u32> head{0}, tail{0};
+    std::atomic<bool> stop{false};
+    PsxGpu& gpu;
+    std::thread th;
+
+    GpuWorker(PsxGpu& g, std::function<void()> on_start) : gpu(g) {
+        th = std::thread([this, on_start = std::move(on_start)] {
+            if (on_start) on_start();
+            u32 idle = 0;
+            while (!stop.load(std::memory_order_acquire)) {
+                u32 t = tail.load(std::memory_order_relaxed);
+                const u32 h = head.load(std::memory_order_acquire);
+                if (t == h) {
+                    // Nothing queued: spin a little (the next words usually follow at once), then rest
+                    if (++idle < 4000u) std::this_thread::yield();
+                    else std::this_thread::sleep_for(std::chrono::microseconds(100));
+                    continue;
+                }
+                idle = 0;
+                for (; t != h; ++t) {
+                    const u64 e = ring[t & (SIZE - 1u)];
+                    switch (static_cast<u32>(e >> 32)) {
+                        case GP0: gpu.write_gp0(static_cast<u32>(e)); break;
+                        case VBLANK: gpu.on_vblank(); break;
+                        case FLUSH_HR: gpu.flush_hr(); break;
+                        case GP1: gpu.write_gp1(static_cast<u32>(e)); break;
+                        default: break;
+                    }
+                }
+                tail.store(t, std::memory_order_release);
+            }
+        });
+    }
+    ~GpuWorker() {
+        wait();
+        stop.store(true, std::memory_order_release);
+        if (th.joinable()) th.join();
+    }
+    // Waiting for the other thread: spin first (the wait is usually short), then give the core away
+    static void relax(u32 n) noexcept {
+        if (n < 20000u) return;
+        std::this_thread::yield();
+    }
+    void push(u32 kind, u32 word) {
+        const u32 h = head.load(std::memory_order_relaxed);
+        for (u32 n = 0; h - tail.load(std::memory_order_acquire) >= SIZE; ++n) relax(n); // Full
+        ring[h & (SIZE - 1u)] = (static_cast<u64>(kind) << 32) | word;
+        head.store(h + 1u, std::memory_order_release);
+    }
+    void wait() noexcept {
+        const u32 h = head.load(std::memory_order_relaxed);
+        for (u32 n = 0; tail.load(std::memory_order_acquire) != h; ++n) relax(n);
+    }
+};
+
+void PsxRuntime::set_gpu_thread(bool on, std::function<void()> on_start) {
+    if (on == (gpu_worker_ != nullptr)) return;
+    gpu_worker_.reset(); // Off: waits for the queue and stops the thread
+    if (on) gpu_worker_ = std::make_shared<GpuWorker>(gpu_, std::move(on_start));
+}
+
+void PsxRuntime::gpu_wait() noexcept {
+    if (gpu_worker_) gpu_worker_->wait();
+}
+
+void PsxRuntime::gpu_vblank() {
+    if (gpu_worker_) gpu_worker_->push(GpuWorker::VBLANK, 0);
+    else gpu_.on_vblank();
+}
+
+void PsxRuntime::gpu_flush_hr() {
+    if (gpu_worker_) gpu_worker_->push(GpuWorker::FLUSH_HR, 0);
+    else gpu_.flush_hr();
+}
+
+void PsxRuntime::gpu_gp1(u32 word) {
+    // Display settings: in order with the drawing (the host reads them only after gpu_sync, the
+    // emulation only the atomic GPUSTAT)
+    if (gpu_worker_) gpu_worker_->push(GpuWorker::GP1, word);
+    else gpu_.write_gp1(word);
+}
+
+void PsxRuntime::gpu_gp0(u32 word) {
+    if (gpu_worker_) gpu_worker_->push(GpuWorker::GP0, word);
+    else gpu_.write_gp0(word);
 }
 
 bool PsxRuntime::attach_memory_card(u32 slot, const std::filesystem::path& path, std::string* err) {

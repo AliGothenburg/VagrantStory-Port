@@ -35,9 +35,22 @@ Linux and Android: see the README.
 ./build/noaot/vsport_gpu_tests.exe   # graphics card renderer vs processor renderer (WARP, no GPU needed)
 ```
 
-Both must pass before a pull request. For picture changes, compare headless dumps
-(`vs_host --headless ... --dump-display`) before and after, at 1× and at your internal resolution.
-Never open visible windows in automated tests: use `--hidden --no-throttle --window-dump FILE N`.
+Both must pass before a pull request. Never open visible windows in automated tests: use
+`--hidden --no-throttle --window-dump FILE N`.
+
+**Picture changes:** `tools/visual_check.ps1` takes 11 screens (field, menus, map, camera turn,
+battle, load screen, cutscenes) in 4:3 and 16:9 from your own save states and compares them with
+reference pictures. Runs are deterministic, so on an unchanged build every screen matches exactly.
+
+```powershell
+$env:VS_DISC = "D:\games\Vagrant Story (Europe).cue"   # your European disc
+$env:VS_SBI = "D:\games\Vagrant Story (Europe).sbi"
+$env:VS_STATES = "D:\vs_states"   # s3 field, m2 equipment menu, bm battle mode, s2 load screen, s1 / n1 cutscenes (.vss)
+./tools/visual_check.ps1 -Record   # before your change: reference pictures in build/visual_refs
+./tools/visual_check.ps1           # after it: changed pixels in red in build/visual_check
+```
+
+The states hold game memory, so they stay on your computer like the disc.
 
 ## Code style
 

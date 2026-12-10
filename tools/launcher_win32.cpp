@@ -89,8 +89,12 @@ GameSettings load_settings(const std::filesystem::path& ini) {
         else if (key == "show_launcher") s.show_launcher = num != 0;
         else if (key == "rumble")        s.rumble = num != 0;
         else if (key == "free_camera")   s.free_camera = num != 0;
+        else if (key == "analog_walk")   s.analog_walk = num != 0;
         else if (key == "instant_text")  s.instant_text = num != 0;
         else if (key == "show_fps")      s.show_fps = num != 0;
+        else if (key == "show_timer")    s.show_timer = num != 0;
+        else if (key == "cutscene_speed") s.cutscene_speed = std::clamp(num, 1, 3);
+        else if (key == "high_refresh")  s.high_refresh = num != 0;
         else if (key == "rumble_strength") s.rumble_strength = clamp_int(num, 25, 100);
         else if (key == "touch_controls") s.touch_controls = clamp_int(num, 0, 2);
         else if (key == "autosave")      s.autosave = num != 0;
@@ -130,6 +134,7 @@ void apply_preset(GameSettings& s, Preset p) {
     s.widescreen     = enh;
     s.frame_interp   = enh;
     s.free_camera    = enh;
+    s.analog_walk    = enh;
     s.instant_text   = false; // A matter of taste either way: the original pace in both
     s.texture_pack   = enh;
     s.runahead       = 0;
@@ -177,10 +182,18 @@ void save_settings(const std::filesystem::path& ini, const GameSettings& s) {
     out << "rumble_strength=" << s.rumble_strength << "\n";
     out << "# free_camera: free camera with the right stick (keyboard J/L/I/K)\n";
     out << "free_camera=" << (s.free_camera ? 1 : 0) << "\n";
+    out << "# analog_walk: the left stick walks at any angle, not only 8 directions\n";
+    out << "analog_walk=" << (s.analog_walk ? 1 : 0) << "\n";
     out << "# instant_text: dialogue text shown at once instead of letter by letter\n";
     out << "instant_text=" << (s.instant_text ? 1 : 0) << "\n";
     out << "# show_fps: speed line in the top right corner (F9 in the game)\n";
     out << "show_fps=" << (s.show_fps ? 1 : 0) << "\n";
+    out << "# show_timer: the game's play time in the top right corner (speedruns; European disc)\n";
+    out << "show_timer=" << (s.show_timer ? 1 : 0) << "\n";
+    out << "# cutscene_speed: cutscenes 1 = normal, 2 or 3 times as fast (not while a button is held)\n";
+    out << "cutscene_speed=" << s.cutscene_speed << "\n";
+    out << "# high_refresh: on 120 Hz+ screens, several in-between pictures per game frame (with frame_interp)\n";
+    out << "high_refresh=" << (s.high_refresh ? 1 : 0) << "\n";
     out << "# autosave: save the state on exit and continue from it on start; rewind: hold F8 to rewind\n";
     out << "autosave=" << (s.autosave ? 1 : 0) << "\n";
     out << "rewind=" << (s.rewind ? 1 : 0) << "\n";

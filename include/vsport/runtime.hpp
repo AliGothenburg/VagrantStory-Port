@@ -11,7 +11,9 @@
 #include "vsport/types.hpp"
 
 #include <array>
+#include <chrono>
 #include <functional>
+#include <memory>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -60,9 +62,15 @@ public:
     // Hardware Subsystems
     [[nodiscard]] GteEngine& gte() noexcept { return gte_; }
     [[nodiscard]] const GteEngine& gte() const noexcept { return gte_; }
-    [[nodiscard]] PsxGpu& gpu() noexcept { return gpu_; }
+    // The GPU (with the drawing thread on: after its queued work is done, so the host may use it)
+    [[nodiscard]] PsxGpu& gpu() noexcept { gpu_sync(); return gpu_; }
     [[nodiscard]] PgxpCache& pgxp() noexcept { return pgxp_; }
-    [[nodiscard]] const PsxGpu& gpu() const noexcept { return gpu_; }
+    [[nodiscard]] const PsxGpu& gpu() const noexcept { const_cast<PsxRuntime*>(this)->gpu_sync(); return gpu_; }
+    // Drawing on a second thread (slow processors, the Switch): GP0 words are queued and drawn
+    // there; everything that reads the GPU waits for the queue first. on_start runs first on that
+    // thread (the host can pick a core). Not with PGXP or the upscaled picture (native 1x only).
+    void set_gpu_thread(bool on, std::function<void()> on_start = {});
+    void gpu_sync() noexcept { if (gpu_worker_) gpu_wait(); }
     [[nodiscard]] PsxCdrom& cdrom() noexcept { return cdrom_; }
     [[nodiscard]] const PsxCdrom& cdrom() const noexcept { return cdrom_; }
     [[nodiscard]] PsxMdec& mdec() noexcept { return mdec_; }
@@ -141,9 +149,15 @@ public:
     // Host hook run when the function at kseg0_addr is entered by a call (interpreted or AOT
     // code), before its first instruction; the hook sees the arguments in ctx. 0 / empty = none.
     // The host checks itself that the code there is the function it means (overlays change).
-    void set_entry_hook(u32 kseg0_addr, std::function<void(CpuContext&)> fn) {
-        entry_hook_addr_ = fn ? kseg0_addr : 0u;
-        entry_hook_      = std::move(fn);
+    // Each user has its own slot (HOOK_INSTANT_TEXT, HOOK_ANALOG_WALK).
+    // Profiling builds (VSPORT_PROFILE): time spent in GPU DMA (drawing lists) and SPU synthesis
+    struct Profile { u64 gpu_ns = 0, spu_ns = 0; };
+    [[nodiscard]] Profile& profile() noexcept { return profile_; }
+    static constexpr u32 HOOK_INSTANT_TEXT = 0, HOOK_ANALOG_WALK = 1, HOOK_SLOTS = 2;
+    void set_entry_hook(u32 slot, u32 kseg0_addr, std::function<void(CpuContext&)> fn) {
+        if (slot >= HOOK_SLOTS) return;
+        entry_hook_addr_[slot] = fn ? kseg0_addr : 0u;
+        entry_hook_[slot]      = std::move(fn);
     }
 
     // Executes a single MIPS instruction in interpreter mode
@@ -329,10 +343,29 @@ private:
     std::unordered_map<u32, std::vector<AotEntry>> aot_funcs_;
     u64 aot_dispatches_      = 0;
     u32 pending_aot_call_pc_ = 0;
-    u32 entry_hook_addr_ = 0;
-    std::function<void(CpuContext&)> entry_hook_;
+    struct GpuWorker;
+    std::shared_ptr<GpuWorker> gpu_worker_; // Drawing thread (set_gpu_thread), else null
+    void gpu_gp0(u32 word);                 // GP0 word: queued for the drawing thread or drawn now
+    void gpu_gp1(u32 word);
+    void gpu_wait() noexcept;               // Until the drawing thread has done everything queued
+    void gpu_vblank();                      // GPU vblank / upscaled picture finish, queued like GP0
+    void gpu_flush_hr();
+    Profile profile_;
+    struct ProfileScope {
+        static u64 now_ns() noexcept {
+            return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        }
+        u64& sink;
+        u64 t0;
+        explicit ProfileScope(u64& s) noexcept : sink(s), t0(now_ns()) {}
+        ~ProfileScope() { sink += now_ns() - t0; }
+    };
+    u32 entry_hook_addr_[HOOK_SLOTS]{};
+    std::function<void(CpuContext&)> entry_hook_[HOOK_SLOTS];
     void run_entry_hook(CpuContext& ctx, u32 canonical) {
-        if (canonical == entry_hook_addr_ && entry_hook_addr_ != 0) entry_hook_(ctx);
+        for (u32 i = 0; i < HOOK_SLOTS; ++i) {
+            if (canonical == entry_hook_addr_[i] && entry_hook_addr_[i] != 0) entry_hook_[i](ctx);
+        }
     }
     u32 saved_aot_pc_        = 0;
     std::set<u32> discovered_calls_;

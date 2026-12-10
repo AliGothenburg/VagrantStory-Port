@@ -4,6 +4,7 @@
 // Vulkan / GLES underneath). Settings are the same VagrantStory.ini as on Windows.
 #include "vsport/cdrom_iso.hpp"
 #include "vsport/cheats.hpp"
+#include "vsport/analog_walk.hpp"
 #include "vsport/free_camera.hpp"
 #include "vsport/i18n.hpp"
 #include "vsport/instant_text.hpp"
@@ -51,7 +52,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const char* VERSION = "0.4.2";
+constexpr const char* VERSION = "0.5.0";
 
 // ---------------------------------------------------------------------------------------------
 // Log: VagrantStory.log in the data folder, plus SDL_Log (console / Android logcat)
@@ -457,6 +458,15 @@ struct Gamepads {
         for (SDL_Gamepad* g : pads) {
             const float gx = FreeCamera::shape(SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0f, 0.2f);
             const float gy = FreeCamera::shape(SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0f, 0.2f);
+            if (gx * gx + gy * gy > x * x + y * y) { x = gx; y = gy; }
+        }
+    }
+    // Left stick, raw [-1, 1], +y down (analog walking; the most pushed controller)
+    void left_stick(float& x, float& y) const {
+        x = y = 0.0f;
+        for (SDL_Gamepad* g : pads) {
+            const float gx = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0f;
+            const float gy = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0f;
             if (gx * gx + gy * gy > x * x + y * y) { x = gx; y = gy; }
         }
     }
@@ -1238,6 +1248,8 @@ App::GameEnd App::run_game() {
 
     FreeCamera free_cam; // Right stick turns / tilts the field camera
     InstantText instant_text; // Dialogue text at once (setting)
+    bool cutscene_fast = false; // A cutscene runs and the speed-up setting is on
+    AnalogWalk analog_walk;     // Left stick walks at any angle (setting)
     CheatList cheats;
     if (settings.cheats) {
         std::ifstream in(launcher::cheats_path(), std::ios::binary);
@@ -1410,6 +1422,10 @@ App::GameEnd App::run_game() {
                       }});
         it.push_back({txt("Dialogue text", "Diyalog yazisi"), [&] { return std::string(settings.instant_text ? txt("At once", "Bir anda") : txt("Letter by letter", "Harf harf")); },
                       [&](int) { settings.instant_text = !settings.instant_text; }});
+        it.push_back({txt("Left stick walking", "Sol cubukla yurume"), [&] { return std::string(settings.analog_walk ? txt("Any angle", "Her acida") : txt("8 directions", "8 yon")); },
+                      [&](int) { settings.analog_walk = !settings.analog_walk; }});
+        it.push_back({txt("Cutscene speed", "Ara sahne hizi"), [&] { return settings.cutscene_speed > 1 ? std::to_string(settings.cutscene_speed) + "x" : std::string("Normal"); },
+                      [&](int dir) { settings.cutscene_speed = dir < 0 ? (settings.cutscene_speed + 1) % 3 + 1 : settings.cutscene_speed % 3 + 1; }});
         it.push_back({"PAL 60 Hz", [&] { return std::string(settings.pal60 ? txt("On", "Acik") : txt("Off", "Kapali")); }, [&](int) {
                           settings.pal60 = !settings.pal60;
                           rt.set_pal60(settings.pal60);
@@ -1602,8 +1618,15 @@ App::GameEnd App::run_game() {
                 }
             }
             rt.set_pad_buttons(static_cast<u16>(~pressed));
+            // Cutscene speed-up (setting): never while a button is held, so menus keep their pace
+            cutscene_fast = settings.cutscene_speed > 1 && pressed == 0 && free_cam.in_cutscene(rt);
             cheats.apply(rt);
             if (settings.free_camera) free_cam.apply(rt, cam_x, cam_y, rt.video_60hz() ? 60u : 50u);
+            {
+                float walk_x = 0.0f, walk_y = 0.0f;
+                if (!hidden) gamepads.left_stick(walk_x, walk_y);
+                analog_walk.update(rt, free_cam, settings.analog_walk, walk_x, walk_y);
+            }
             if (settings.rumble && !hidden) gamepads.rumble(rt.pad_motor_small(), rt.pad_motor_large(), settings.rumble_strength);
             instant_text.update(rt, settings.instant_text);
             if (runahead == 0) audio.pump(rt.spu());
@@ -1613,7 +1636,7 @@ App::GameEnd App::run_game() {
         render(runahead > 0 ? ra_real_vb : rt.vblank_count());
         if (!no_throttle) {
             const bool* keys = SDL_GetKeyboardState(nullptr);
-            const u64 period = 1'000'000'000ull / (rt.video_60hz() ? 60u : 50u);
+            const u64 period = 1'000'000'000ull / (rt.video_60hz() ? 60u : 50u) / (cutscene_fast ? static_cast<u64>(settings.cutscene_speed) : 1u);
             const u64 now = SDL_GetTicksNS();
             if (keys[SDL_SCANCODE_TAB]) {
                 next_frame = now;

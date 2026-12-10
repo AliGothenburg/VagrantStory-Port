@@ -103,7 +103,9 @@ that file to play (no console window opens):
     is that the new frame appears 1 vblank (20 ms) later. When the game slows down (a new frame
     every 3 vblanks) or shows a frame for 4 (intro text), the in-between frame shows where things
     were one vblank before the new frame, so every frame still comes exactly 1 vblank later and
-    the motion keeps its pace. No in-between frame is made at scene changes, when the game slows
+    the motion keeps its pace. On 120 Hz and faster screens (**120 Hz+ screens** in the in-game
+    menu, on by default) each new frame gets 3 in-between frames a quarter of the way apart, shown
+    at twice the game's refresh rate (4 at 240 Hz: up to 7). No in-between frame is made at scene changes, when the game slows
     down further, in videos, or for polygons that cannot be found in both
     frames or jump too far; those polygons are drawn at their new place. Corners that touch in the
     new frame stay joined in the in-between frame, so no cracks open between polygons. The 2D layer
@@ -145,7 +147,8 @@ that file to play (no console window opens):
   - **LiveSplit (speedruns):** `tools/livesplit/VagrantStoryPort.asl` is an auto splitter that gives
     LiveSplit the game's own play time (in-game time) and resets on a new game. Add it in LiveSplit
     under Edit Layout → Control → Scriptable Auto Splitter and compare against Game Time. European
-    release only for now; no boss / room splits yet.
+    and US releases; no boss / room splits yet. Without LiveSplit, **Play time (speedruns)** in the
+    in-game menu shows the same time in the top right corner (`show_timer=1` in the ini).
   - **US release:** the SLUS-01040 disc works too (60 Hz, no `.sbi` needed). The compiled game code
     is generated from the European release, so the US release runs on the interpreter: 84–103
     frames per second with the graphics card renderer at 4× (60 needed). Run-ahead cannot keep up
@@ -188,8 +191,8 @@ that file to play (no console window opens):
 - In game: **F11** / **Alt+Enter** fullscreen, **F4** filter, **F3** aspect ratio (in turn),
   **Shift+F3** 3D widening, **M** sound, **F1** (or **L3 + R3** on a controller) the in-game menu
   (the game waits while it is open: save / load state, slot, aspect ratio, 3D widening, picture
-  filter, internal resolution, frame interpolation, colour filter, dialogue text, PAL 60 Hz,
-  volume, speed line, hide the HUD for screenshots, quit; changes apply at once and are kept), **F12** screenshot: the picture without notices, as PNG in the `screenshots` folder next to the exe, **F9** speed line in the top right corner (pictures on screen
+  filter, internal resolution, frame interpolation, colour filter, dialogue text, cutscene speed (2× / 3×; never while a button is held), PAL 60 Hz,
+  volume, speed line, play time, photo mode, hide the HUD for screenshots, quit; changes apply at once and are kept), **P** photo mode (walking in the field only: the game stands still, the right stick or J/L/I/K turns and tilts the camera, the HUD is hidden, F12 saves the picture, Start or P leaves), **F12** screenshot: the picture without notices, as PNG in the `screenshots` folder next to the exe, **F9** speed line in the top right corner (pictures on screen
   per second, the game's own frame rate, emulation speed); these changes are saved too. **Esc**
   quits (it asks first). Achievement notices show what the achievement was for on a second line,
   and progress of measured achievements (such as "5/10") shows briefly.
@@ -275,6 +278,16 @@ game down), and the phone asks whether to add it to the home screen. If you agre
 this picture that opens the game appears on the home screen. The picture is saved as `kapak.png` in
 the app folder; the shortcut can be requested again with **Home screen icon** in the menu.
 
+### Nintendo Switch (experimental)
+
+`tools/switch_host.cpp` is a first homebrew build for a Switch with custom firmware. It has not run
+on a real Switch yet; in the Ryujinx emulator it reaches about 35 frames a second with the interpreter
+(and 50–56 with compiled game code made from your own disc, which cannot be shared), so the sound
+still breaks up. There is no download for it yet. Build it with devkitPro's `devkitpro/devkita64`
+Docker image (`aarch64-none-elf-cmake` from `/opt/devkitpro/portlibs/switch/bin`, then
+`cmake --build`) and put `VagrantStory.nro` with your `.cue` / `.bin` (and the `.sbi` for PAL)
+in `/switch/VagrantStory/` on the SD card. Speed is written to `log.txt` there; **+** and **−**
+held together quit. Drawing runs on its own core (a `gpu_thread_off` file there turns that off).
 ## Building
 
 ```powershell
@@ -410,7 +423,12 @@ The US release (SLUS-01040) has no such protection.
    title screen, cutscenes or full-screen menus). It can be turned off on the **Controls** page (`free_camera=0`). Works on the
    European and US releases.
 
+   **Analog walking:** the game itself reads only 8 directions; with the left stick pushed past
+   half way Ashley walks and faces at the stick's exact angle (her walking speed stays the same).
+   The D-pad and keyboard still walk in 8 directions. **Left stick walking** in the in-game menu
+   switches it (`analog_walk=0` / `1`; on in the Enhanced preset).
+
    Controller buttons can be changed on the **Controls** page of the settings window (stored in
    `VagrantStory.ini` as lines such as `pad_cross=circle`).
 
-   *Window shortcuts:* `F11` / `Alt+Enter` fullscreen | `Tab` (hold) fast-forward | `F2` full 1024×512 VRAM | `F3` aspect ratio (4:3 → 10:7 → 3:2 → 16:10 → 16:9 → 21:9 → 32:9 → fill) | `Shift+F3` 3D widening (GTE) | `F4` HLSL shader mode (sharp / bilinear / Trinitron CRT) | `F1` in-game menu | `M` sound on/off | `F9` speed line | `F12` screenshot (PNG) | `Shift+F12` save VRAM (PPM) | `ESC` quit
+   *Window shortcuts:* `F11` / `Alt+Enter` fullscreen | `Tab` (hold) fast-forward | `F2` full 1024×512 VRAM | `F3` aspect ratio (4:3 → 10:7 → 3:2 → 16:10 → 16:9 → 21:9 → 32:9 → fill) | `Shift+F3` 3D widening (GTE) | `F4` HLSL shader mode (sharp / bilinear / Trinitron CRT) | `F1` in-game menu | `M` sound on/off | `F9` speed line | `P` photo mode | `F12` screenshot (PNG) | `Shift+F12` save VRAM (PPM) | `ESC` quit

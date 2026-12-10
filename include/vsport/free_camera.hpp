@@ -43,6 +43,14 @@ public:
     [[nodiscard]] u32 camera() const noexcept { return camera_; }
     // Address of the cutscene / full-screen menu byte, 0 when the engine code holding it was not found
     [[nodiscard]] u32 scene_flag(PsxRuntime& rt);
+    // A cutscene (not a menu): the scene byte is 1 and the byte two before it is 0. In the
+    // full-screen menus seen so far (equipment) that byte is 4; in cutscenes it stayed 0.
+    [[nodiscard]] bool in_cutscene(PsxRuntime& rt);
+    // Photo mode: the field camera's view, read when the field camera is in use (as apply()
+    // needs) and written back as it is, every vblank after the frozen moment is loaded again
+    struct View { s32 yaw = 0, pitch = 0; };
+    [[nodiscard]] bool field_view(PsxRuntime& rt, View& out);
+    void set_view(PsxRuntime& rt, const View& v);
     // Struct fields the last apply() checked (for the game log when the camera is not used)
     [[nodiscard]] u32 last_active() const noexcept { return last_active_; }
     [[nodiscard]] u32 last_ptr() const noexcept { return last_ptr_; }
@@ -52,6 +60,7 @@ public:
     [[nodiscard]] static float shape(float raw, float dead_zone) noexcept;
 
 private:
+    bool field_ok(PsxRuntime& rt); // Field camera in use and no cutscene / full-screen menu (sets status_)
     u32 sig_addr_ = 0; // Where the engine's camera code was last found
     u32 camera_ = 0;   // Camera struct address read from that code
     u32 scene_sig_ = 0; // Where the setter functions of the scene byte were last found

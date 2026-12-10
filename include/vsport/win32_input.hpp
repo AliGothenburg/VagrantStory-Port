@@ -30,6 +30,8 @@ public:
     void set_button_map(const pad::ButtonMap& map) noexcept { map_ = map; }
     // Right stick from the last poll(), raw [-1, 1] with +y down (the most pushed controller)
     void right_stick(float& x, float& y) const noexcept;
+    // Left stick from the last poll(), raw [-1, 1] with +y down (analog walking)
+    void left_stick(float& x, float& y) const noexcept;
     // Lines about connected controllers (name, ids, axes) also go here, e.g. to the game log
     void set_log(void (*fn)(const char*)) noexcept;
 

@@ -326,9 +326,9 @@ public:
     const std::vector<u32>& picture() override;
     void* gpu_device() override { return device_.Get(); }
     void* gpu_picture_view() override { return target_srv_.Get(); }
-    bool render_alternate(const std::vector<HrOp>& ops, const u16* native_vram) override;
-    void* gpu_alt_picture_view() override { return alt_srv_.Get(); }
-    const std::vector<u32>* alt_picture() override;
+    bool render_alternate(const std::vector<HrOp>& ops, const u16* native_vram, u32 slot) override;
+    void* gpu_alt_picture_view(u32 slot) override { return slot < MAX_ALT ? alt_srv_[slot].Get() : nullptr; }
+    const std::vector<u32>* alt_picture(u32 slot) override;
     void snapshot(bool restore) override;
 
 private:
@@ -346,20 +346,22 @@ private:
     void flush_vertices();
     void push_batch(const std::vector<HrPrim>& batch); // Queues a batch's vertices (no upload / flush)
     // Picture drawn into: the main one, or the second one while render_alternate runs
-    ID3D11Texture2D* draw_tex() const { return alt_mode_ ? alt_.Get() : target_.Get(); }
+    ID3D11Texture2D* draw_tex() const { return alt_mode_ ? alt_[alt_slot_].Get() : target_.Get(); }
     void read_back(ID3D11Texture2D* tex, std::vector<u32>& out);
     // Replacement texture of a primitive: sets FLAG_REPL and the mapping in proto, and cur_repl_
     void set_replacement(const HrPrim& p, HrVertex& proto);
+    void reset_alts() { for (u32 i = 0; i < MAX_ALT; ++i) { alt_rtv_[i].Reset(); alt_srv_[i].Reset(); alt_[i].Reset(); } }
     void reset_lists() { verts_.clear(); cmds_.clear(); copies_.clear(); pending_copies_ = 0; }
 
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> ctx_;
     ComPtr<ID3D11Texture2D> target_, temp_, staging_;
-    ComPtr<ID3D11Texture2D> alt_;              // Second picture (frame interpolation)
+    ComPtr<ID3D11Texture2D> alt_[MAX_ALT];     // In-between pictures (frame interpolation), made when first used
     ComPtr<ID3D11Texture2D> snap_;             // Runahead copy of the picture
-    ComPtr<ID3D11RenderTargetView> alt_rtv_;
-    ComPtr<ID3D11ShaderResourceView> alt_srv_;
+    ComPtr<ID3D11RenderTargetView> alt_rtv_[MAX_ALT];
+    ComPtr<ID3D11ShaderResourceView> alt_srv_[MAX_ALT];
     bool alt_mode_ = false;
+    u32 alt_slot_ = 0;
     std::vector<u32> alt_picture_;
     ComPtr<ID3D11RenderTargetView> target_rtv_;
     ComPtr<ID3D11ShaderResourceView> target_srv_, temp_srv_;
@@ -510,9 +512,7 @@ bool D3D11HrBackend::create_targets() {
     target_rtv_.Reset();
     target_srv_.Reset();
     target_.Reset();
-    alt_rtv_.Reset();
-    alt_srv_.Reset();
-    alt_.Reset();
+    reset_alts();
     snap_.Reset();
     temp_srv_.Reset();
     temp_.Reset();
@@ -548,7 +548,7 @@ void D3D11HrBackend::set_scale(u32 scale, const u16* native_vram) {
     picture_dirty_ = true;
     if (scale_ <= 1u) {
         target_rtv_.Reset(); target_srv_.Reset(); target_.Reset(); temp_srv_.Reset(); temp_.Reset(); staging_.Reset();
-        alt_rtv_.Reset(); alt_srv_.Reset(); alt_.Reset(); snap_.Reset();
+        reset_alts(); snap_.Reset();
         return;
     }
     if (!create_targets()) {
@@ -592,7 +592,7 @@ void D3D11HrBackend::begin_pass() {
     vp.Width    = 16384.0f;
     vp.Height   = 16384.0f;
     vp.MaxDepth = 1.0f;
-    ctx_->OMSetRenderTargets(1, alt_mode_ ? alt_rtv_.GetAddressOf() : target_rtv_.GetAddressOf(), nullptr);
+    ctx_->OMSetRenderTargets(1, alt_mode_ ? alt_rtv_[alt_slot_].GetAddressOf() : target_rtv_.GetAddressOf(), nullptr);
     ctx_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
     ctx_->OMSetDepthStencilState(nullptr, 0);
     ctx_->RSSetViewports(1, &vp);
@@ -929,20 +929,21 @@ void D3D11HrBackend::draw(const std::vector<HrPrim>& batch, s32, s32, const u16*
     flush_vertices();
 }
 
-bool D3D11HrBackend::render_alternate(const std::vector<HrOp>& ops, const u16* native_vram) {
-    if (scale_ <= 1u || !target_) return false;
-    if (!alt_) {
+bool D3D11HrBackend::render_alternate(const std::vector<HrOp>& ops, const u16* native_vram, u32 slot) {
+    if (scale_ <= 1u || !target_ || slot >= MAX_ALT) return false;
+    if (!alt_[slot]) {
         D3D11_TEXTURE2D_DESC td{};
         target_->GetDesc(&td);
-        if (FAILED(device_->CreateTexture2D(&td, nullptr, &alt_)) ||
-            FAILED(device_->CreateRenderTargetView(alt_.Get(), nullptr, &alt_rtv_)) ||
-            FAILED(device_->CreateShaderResourceView(alt_.Get(), nullptr, &alt_srv_))) {
-            alt_.Reset(); alt_rtv_.Reset(); alt_srv_.Reset();
+        if (FAILED(device_->CreateTexture2D(&td, nullptr, &alt_[slot])) ||
+            FAILED(device_->CreateRenderTargetView(alt_[slot].Get(), nullptr, &alt_rtv_[slot])) ||
+            FAILED(device_->CreateShaderResourceView(alt_[slot].Get(), nullptr, &alt_srv_[slot]))) {
+            alt_[slot].Reset(); alt_rtv_[slot].Reset(); alt_srv_[slot].Reset();
             return false;
         }
     }
     // Start from the finished picture (everything outside the redrawn frame stays as it is)
-    ctx_->CopyResource(alt_.Get(), target_.Get());
+    ctx_->CopyResource(alt_[slot].Get(), target_.Get());
+    alt_slot_ = slot;
     alt_mode_ = true;
     upload_vram(native_vram);
     begin_pass();
@@ -1001,9 +1002,9 @@ void D3D11HrBackend::snapshot(bool restore) {
     }
 }
 
-const std::vector<u32>* D3D11HrBackend::alt_picture() {
-    if (scale_ <= 1u || !alt_) return nullptr;
-    read_back(alt_.Get(), alt_picture_);
+const std::vector<u32>* D3D11HrBackend::alt_picture(u32 slot) {
+    if (scale_ <= 1u || slot >= MAX_ALT || !alt_[slot]) return nullptr;
+    read_back(alt_[slot].Get(), alt_picture_);
     return &alt_picture_;
 }
 

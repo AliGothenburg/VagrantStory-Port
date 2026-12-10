@@ -1,3 +1,4 @@
+#include "vsport/analog_walk.hpp"
 #include "vsport/cdrom_iso.hpp"
 #include "vsport/cheats.hpp"
 #include "vsport/free_camera.hpp"
@@ -26,12 +27,14 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -210,6 +213,51 @@ struct LiveSplitInfo {
 extern "C" volatile LiveSplitInfo g_livesplit;
 volatile LiveSplitInfo g_livesplit = {"VSPORT-LSPLIT-1", 0, 0, 1, ""};
 
+// Refresh rate of the screen the window is on (60 when it cannot be read)
+u32 monitor_hz(HWND hwnd) {
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) return 60u;
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) || dm.dmDisplayFrequency <= 1u) return 60u;
+    return dm.dmDisplayFrequency;
+}
+
+// The game's own play time (in-game time, as in the save files): bytes frames, seconds, minutes,
+// hours. Found through the main program's function that counts it up every vblank:
+//   lui a1,hi; addiu a0,a1,lo; lb v0,3(a0); lbu a2,3(a0); slti v0,v0,100 ... slti v1,v1,FPS
+// (EU 0x800615EC with 50 frames a second, US 0x80061074 with 60).
+struct PlayTimeClock {
+    u32 addr = 0, fps = 0;
+    bool find(std::span<const u8> ram) {
+        const auto word = [&](std::size_t at) {
+            u32 w = 0;
+            std::memcpy(&w, ram.data() + at, 4);
+            return w;
+        };
+        for (std::size_t p = 0x40000u; p + 0x34u <= 0x48000u && p + 0x34u <= ram.size(); p += 4u) {
+            if (word(p) != 0x80820003u || word(p + 4u) != 0x90860003u || word(p + 8u) != 0x28420064u) continue;
+            const u32 lui = word(p - 8u), addiu = word(p - 4u), lim = word(p + 0x30u);
+            if ((lui >> 16) != 0x3C05u || (addiu >> 16) != 0x24A4u || (lim >> 16) != 0x2863u) continue;
+            addr = ((lui & 0xFFFFu) << 16) + static_cast<u32>(static_cast<s32>(static_cast<s16>(addiu & 0xFFFFu)));
+            fps  = lim & 0xFFFFu;
+            return fps > 0u;
+        }
+        return false;
+    }
+    std::wstring text(PsxRuntime& rt) {
+        const auto ram = rt.ram_span();
+        if (addr == 0 && !find(ram)) return L"-:--:--.-"; // Main program not loaded yet
+        const std::size_t at = addr & 0x1FFFFFu;
+        if (ram.size() < at + 4u) return L"";
+        const u32 frames = std::min<u32>(ram[at], fps - 1u), sec = ram[at + 1u], min = ram[at + 2u], hours = ram[at + 3u];
+        wchar_t buf[48];
+        std::swprintf(buf, 48, L"%u:%02u:%02u.%u", hours, min, sec, frames * 10u / fps);
+        return buf;
+    }
+};
+
 // Save state pictures: a small 32-bit BMP next to each state file (0xFFRRGGBB pixels, top-down)
 bool write_thumb_bmp(const std::filesystem::path& path, const std::vector<u32>& px, u32 w, u32 h) {
     if (px.size() != static_cast<std::size_t>(w) * h || w == 0 || h == 0) return false;
@@ -250,6 +298,9 @@ struct Win32HostState {
     bool self_demo          = false;
     bool show_full_vram     = false;
     bool show_stats         = false; // F9: speed line in the top right corner
+    bool show_timer         = false; // The game's play time under it (speedruns, in-game menu)
+    bool photo_toggle       = false; // P / menu: photo mode on or off at the next stop of the main loop
+    bool no_notices         = false; // --no-notices (picture tests)
     bool menu_open          = false; // F1 / L3+R3: in-game menu (the game waits while it is open)
     bool screenshot_requested = false; // F12: save the picture as PNG in the screenshots folder
     std::vector<WPARAM> menu_keys;   // Keys pressed while the menu is open, for the menu
@@ -296,6 +347,7 @@ struct Win32HostState {
 
     // Shown in the window title and over the picture (so it is also seen in fullscreen)
     void show_notice(HWND hwnd, const std::string& text, ULONGLONG duration_ms = 2500) {
+        if (no_notices) return; // Picture tests: notices last by the clock, not by vblanks
         notice       = text;
         notice_until = GetTickCount64() + duration_ms;
         update_window_title(hwnd);
@@ -473,9 +525,11 @@ LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             } else if (st && wparam == VK_F6) {
                 st->state_slot = st->state_slot % 5 + 1;
                 st->show_slot(hwnd);
+            } else if (st && wparam == 'P') {
+                st->photo_toggle = true; // Photo mode on / off (the main loop does it)
+                st->rt->request_break();
             } else if (st && wparam == VK_F9) {
-                st->show_stats = !st->show_stats;
-                if (!st->show_stats && st->d3d && st->d3d->is_initialized()) st->d3d->set_stats_text(L"");
+                st->show_stats = !st->show_stats; // The frame loop sets the box text
             } else if (st && wparam == VK_F12) {
                 if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) {
                     st->rt->gpu().dump_ppm("vram_snapshot.ppm", true); // Developers: the whole VRAM
@@ -556,6 +610,13 @@ int main(int argc, char** argv) {
     std::filesystem::path texdump_dir, texpack_dir; // --texdump DIR / --texpack DIR
     int interp_flag = -1;                           // --interp 0/1: frame interpolation (-1 = from settings)
     bool show_fps_flag = false;                     // --show-fps: speed line (as F9)
+    bool show_timer_flag = false;                   // --show-timer: the game's play time
+    int cutscene_speed_flag = 0;                    // --cutscene-speed 1-3 (0 = from settings)
+    u32 photo_at_vb = 0;                            // --photo N: photo mode on at vblank N (test)
+    bool no_notices_flag = false;                   // --no-notices: no notices on the picture (picture tests)
+    bool gpu_thread_flag = false;                   // --gpu-thread: drawing on a second thread (test)
+    bool analog_walk_flag = false;                 // --analog-walk: left stick walks at any angle
+    int presents_flag = 0;                         // --presents N: pictures per game frame 1-4 (0 = from the screen)
     int show_slot_flag = 0;                         // --show-slot N: the F6 slot notice at start (diagnostics)
     bool instant_text_flag = false;                 // --instant-text: dialogue text at once
     u32 show_menu_flag = 0;                         // --show-menu N: open the in-game menu at vblank N (test)
@@ -577,7 +638,7 @@ int main(int argc, char** argv) {
     int texture_filter = -1; // --texfilter (1) / --texfilter-sharp (2); -1 = from settings / off
     // Scripted headless input: --press BUTTON@VBLANK[:FRAMES][,...] (e.g. START@560,CROSS@900:4)
     // RS_LEFT / RS_RIGHT / RS_UP / RS_DOWN push the right stick fully (camera tests)
-    struct ScriptedPress { u16 bits; u32 at_vblank; u32 frames; float sx = 0.0f, sy = 0.0f; };
+    struct ScriptedPress { u16 bits; u32 at_vblank; u32 frames; float sx = 0.0f, sy = 0.0f, lx = 0.0f, ly = 0.0f; };
     std::vector<ScriptedPress> presses;
     const auto parse_presses = [&](const std::string& spec) -> bool {
         struct Name { const char* n; u16 bit; };
@@ -604,11 +665,21 @@ int main(int argc, char** argv) {
             for (const auto& s : STICKS) {
                 if (name == s.n) stick = &s;
             }
+            float lx = 0.0f, ly = 0.0f; // LS<degrees>: left stick fully pushed that way (clockwise from up), with the D-pad it presses
+            if (bit == 0 && stick == nullptr && name.size() > 2 && name.compare(0, 2, "LS") == 0) {
+                const double deg = std::atof(name.c_str() + 2) * 3.14159265358979323846 / 180.0;
+                lx = static_cast<float>(std::sin(deg));
+                ly = static_cast<float>(-std::cos(deg));
+                if (ly < -0.49f) bit |= pad::UP;
+                if (ly > 0.49f) bit |= pad::DOWN;
+                if (lx > 0.49f) bit |= pad::RIGHT;
+                if (lx < -0.49f) bit |= pad::LEFT;
+            }
             if (bit == 0 && stick == nullptr) return false;
             char* rest = nullptr;
             const u32 vb = static_cast<u32>(std::strtoul(item.c_str() + at + 1, &rest, 10));
             const u32 frames = (rest && *rest == ':') ? static_cast<u32>(std::strtoul(rest + 1, nullptr, 10)) : 8u;
-            presses.push_back({bit, vb, frames, stick ? stick->x : 0.0f, stick ? stick->y : 0.0f});
+            presses.push_back({bit, vb, frames, stick ? stick->x : 0.0f, stick ? stick->y : 0.0f, lx, ly});
             pos = end + 1;
         }
         return true;
@@ -639,6 +710,18 @@ int main(int argc, char** argv) {
             runahead_flag = std::clamp(std::atoi(argv[++i]), 0, 3);
         } else if (arg == "--show-fps") {
             show_fps_flag = true;
+        } else if (arg == "--show-timer") {
+            show_timer_flag = true;
+        } else if (arg == "--analog-walk") {
+            analog_walk_flag = true;
+        } else if (arg == "--presents" && i + 1 < argc) {
+            presents_flag = std::clamp(std::atoi(argv[++i]), 1, 4);
+        } else if (arg == "--no-notices") {
+            no_notices_flag = true;
+        } else if (arg == "--photo" && i + 1 < argc) {
+            photo_at_vb = static_cast<u32>(std::atoi(argv[++i]));
+        } else if (arg == "--cutscene-speed" && i + 1 < argc) {
+            cutscene_speed_flag = std::clamp(std::atoi(argv[++i]), 1, 3);
         } else if (arg == "--simulate-device-lost" && i + 1 < argc) {
             simulate_lost_vb = static_cast<u32>(std::atoi(argv[++i]));
         } else if (arg == "--show-menu" && i + 1 < argc) {
@@ -742,6 +825,8 @@ int main(int argc, char** argv) {
             // Headless diagnostics: widen the 3D view to this aspect ratio (e.g. 1.7778 for 16:9)
             const float a = std::strtof(argv[++i], nullptr);
             if (a > 0.0f) widen_aspect = a;
+        } else if (arg == "--gpu-thread") {
+            gpu_thread_flag = true; // Test: drawing on a second thread (native 1x only, as on the Switch)
         } else if (arg == "--headless") {
             headless = true;
         } else if (arg == "--self-demo") {
@@ -874,6 +959,7 @@ int main(int argc, char** argv) {
     }
     rt.gpu().set_internal_scale(internal_scale);
     rt.set_pal60(pal60_flag >= 0 ? pal60_flag == 1 : (use_settings && settings.pal60));
+    if (gpu_thread_flag) rt.set_gpu_thread(true);
     rt.set_cpu_overclock(static_cast<u32>(overclock >= 0 ? overclock : (use_settings ? settings.cpu_overclock : 100)));
     // Cheat codes: --cheats FILE, or the file next to the exe when switched on in the settings
     CheatList cheats;
@@ -896,6 +982,8 @@ int main(int argc, char** argv) {
     rt.set_pad_dualshock(rumble_on);
     const bool free_cam_on = use_settings ? settings.free_camera : true;
     InstantText instant_text;
+    AnalogWalk analog_walk;
+    bool analog_walk_on = analog_walk_flag || (use_settings && settings.analog_walk); // Left stick at any angle
     bool instant_text_on = instant_text_flag || (use_settings && settings.instant_text);
     FreeCamera free_cam;
 #ifdef _WIN32
@@ -1108,6 +1196,24 @@ int main(int argc, char** argv) {
                 });
             }
             u64 executed = 0;
+#ifdef VSPORT_PROFILE
+            const auto prof_t0 = std::chrono::steady_clock::now();
+            const u32 prof_vb0 = rt.vblank_count();
+            struct ProfPrint {
+                PsxRuntime& rt; std::chrono::steady_clock::time_point t0; u32 vb0;
+                ~ProfPrint() {
+                    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                    const u32 vbs = std::max(1u, rt.vblank_count() - vb0);
+                    const auto& g = rt.gpu().prof_;
+                    static const char* names[8] = {"polygons", "lines", "rectangles", "fills", "VRAM copies", "upload words", "upload tracking", "other"};
+                    std::printf("[profile] %u vblanks in %.0f ms (%.3f ms each); per vblank: GPU DMA %.3f ms, SPU %.3f ms\n", vbs, ms, ms / vbs,
+                                rt.profile().gpu_ns / 1e6 / vbs, rt.profile().spu_ns / 1e6 / vbs);
+                    std::printf("[profile]   triangle pixels %.0f, rows %.0f per vblank\n", g.tri_pixels / static_cast<double>(vbs), g.tri_rows / static_cast<double>(vbs));
+                    for (int i = 0; i < 8; ++i)
+                        std::printf("[profile]   %-16s %8.3f ms per vblank (%llu commands)\n", names[i], g.ns[i] / 1e6 / vbs, static_cast<unsigned long long>(g.count[i]));
+                }
+            } prof_print{rt, prof_t0, prof_vb0};
+#endif
             while (!ctx.halted && executed < max_cycles) {
                 executed += rt.run(ctx, max_cycles - executed);
                 if (save_pending) {
@@ -1291,12 +1397,15 @@ int main(int argc, char** argv) {
         audio.set_muted(settings.muted);
         audio.set_volume(static_cast<u32>(settings.volume));
         host_state.show_stats = settings.show_fps;
+        host_state.show_timer = settings.show_timer;
         if (settings.fullscreen) {
             host_state.toggle_fullscreen(hwnd);
             host_log("Fullscreen");
         }
     }
     if (show_fps_flag) host_state.show_stats = true;
+    if (show_timer_flag) host_state.show_timer = true;
+    host_state.no_notices = no_notices_flag;
     if (hide_2d_flag) rt.gpu().set_hide_2d(true);
     if (hidden_window) audio.set_muted(true); // Test window: silent, also with settings
     host_state.update_window_title(hwnd);
@@ -1308,6 +1417,13 @@ int main(int argc, char** argv) {
     // Real-time frame pacing. The emulated CPU runs far faster than a PS1, so every emulated
     // VBlank waits until its wall-clock slot: 50 Hz for PAL, 60 Hz for NTSC (matching the runtime's
     // VBlank period, so SPU audio stays at 44.1 kHz). Hold Tab to fast-forward.
+    // Cutscenes can run 2 or 3 times as fast (setting). Never while a button is held, so menus
+    // and dialogue answers keep their pace; the sound skips parts as with Tab.
+    int cutscene_speed = std::clamp(cutscene_speed_flag > 0 ? cutscene_speed_flag : (use_settings ? settings.cutscene_speed : 1), 1, 3);
+    bool cutscene_fast = false;
+    bool high_refresh_on = use_settings ? settings.high_refresh : true; // More in-between pictures on 120 Hz+ screens
+    u32 frame_presents = 1;   // Presents in the last vblank (several on high refresh rate screens)
+    u32 refresh_check = 0;    // Vblanks until the screen's refresh rate is looked at again
     LARGE_INTEGER qpc_freq{};
     LARGE_INTEGER next_frame{};
     QueryPerformanceFrequency(&qpc_freq);
@@ -1320,7 +1436,8 @@ int main(int argc, char** argv) {
             next_frame = now;
             return;
         }
-        const LONGLONG period = qpc_freq.QuadPart / (rt.video_60hz() ? 60 : 50);
+        // Cutscene speed-up: N game frames in the time of one
+        const LONGLONG period = qpc_freq.QuadPart / (rt.video_60hz() ? 60 : 50) / (cutscene_fast ? cutscene_speed : 1);
         next_frame.QuadPart += period;
         if (now.QuadPart > next_frame.QuadPart + period * 4) {
             next_frame = now; // Far behind (slow frame or window drag): resync instead of racing
@@ -1351,6 +1468,19 @@ int main(int argc, char** argv) {
     int ra_phase = 0;          // 0 = real vblank next, 1..runahead = vblanks ahead
     u32 ra_real_vb = 0;        // Vblank count of the real timeline (what is shown is ra_real_vb + runahead)
     std::vector<u8> ra_state;  // State after the last real vblank
+
+    // Photo mode (field only): the moment is kept as a state and loaded again after every new
+    // picture, so the game stands still while the camera is turned, tilted and moved nearer or
+    // farther; the HUD is hidden and the sound is dropped meanwhile.
+    bool photo_on = false, photo_reload = false, photo_hid_2d = false, photo_interp = false;
+    std::vector<u8> photo_state;
+    FreeCamera::View photo_view;
+    u64 photo_swaps = 0;
+    u32 photo_wait = 0;
+    u16 photo_prev = 0;
+    std::vector<s16> photo_drop;
+    u32 photo_vb_lost = 0; // Vblanks the replays took back: test triggers and the speed line go on
+    const auto timeline_vb = [&] { return rt.vblank_count() + photo_vb_lost; };
     if (runahead > 0) {
         rt.gpu().set_frame_interpolation(false); // Both re-show frames: not together
         host_log("Run-ahead: %d frames", runahead);
@@ -1468,11 +1598,19 @@ int main(int argc, char** argv) {
                              rt.pgxp().set_enabled(pgxp_mode > 0 && s > 1);
                          }});
         items.push_back({[&] { return std::string(txt("Frame interpolation\t", "Ara kare\t")) + on_off(rt.gpu().frame_interpolation()); },
-                         [&](int) { if (runahead == 0) rt.gpu().set_frame_interpolation(!rt.gpu().frame_interpolation()); }});
+                         [&](int) { if (runahead == 0) rt.gpu().set_frame_interpolation(!rt.gpu().frame_interpolation()); refresh_check = 0; }});
+        items.push_back({[&] { return std::string(txt("120 Hz+ screens\t", "120 Hz+ ekranlar\t")) +
+                                      (high_refresh_on ? txt("More in-between frames", "Daha çok ara kare") : txt("Off", "Kapalı")); },
+                         [&](int) { high_refresh_on = !high_refresh_on; refresh_check = 0; }});
         items.push_back({[&] { return std::string(txt("Colour filter\t", "Renk filtresi\t")) + txt(COLOR_EN[color_filter], COLOR_TR[color_filter]); },
                          [&](int d) { color_filter = wrap(color_filter, d == 0 ? 1 : d, COLOR_FILTER_COUNT); d3d.set_color_filter(color_filter); if (use_settings) settings.color_filter = color_filter; }});
         items.push_back({[&] { return std::string(txt("Dialogue text\t", "Diyalog yazısı\t")) + (instant_text_on ? txt("At once", "Bir anda") : txt("Letter by letter", "Harf harf")); },
                          [&](int) { instant_text_on = !instant_text_on; }});
+        items.push_back({[&] { return std::string(txt("Left stick walking\t", "Sol çubukla yürüme\t")) +
+                                      (analog_walk_on ? txt("Any angle", "Her açıda") : txt("8 directions", "8 yön")); },
+                         [&](int) { analog_walk_on = !analog_walk_on; }});
+        items.push_back({[&] { return std::string(txt("Cutscene speed\t", "Ara sahne hızı\t")) + (cutscene_speed > 1 ? std::to_string(cutscene_speed) + "x" : std::string(txt("Normal", "Normal"))); },
+                         [&](int d) { cutscene_speed = d < 0 ? (cutscene_speed + 1) % 3 + 1 : cutscene_speed % 3 + 1; }});
         items.push_back({[&] { return std::string("PAL 60 Hz\t") + on_off(rt.pal60()); },
                          [&](int) { rt.set_pal60(!rt.pal60()); }});
         items.push_back({[&] { return std::string(txt("Volume\t", "Ses düzeyi\t")) + (audio.is_muted() ? std::string(txt("muted", "kapalı")) : std::to_string(audio.volume()) + "%"); },
@@ -1482,7 +1620,11 @@ int main(int argc, char** argv) {
                              audio.set_volume(static_cast<u32>(std::clamp(static_cast<int>(audio.volume()) + d * 10, 0, 100)));
                          }});
         items.push_back({[&] { return std::string(txt("Speed line (F9)\t", "Hız satırı (F9)\t")) + on_off(host_state.show_stats); },
-                         [&](int) { host_state.show_stats = !host_state.show_stats; if (!host_state.show_stats) d3d.set_stats_text(L""); }});
+                         [&](int) { host_state.show_stats = !host_state.show_stats; }});
+        items.push_back({[&] { return std::string(txt("Play time (speedruns)\t", "Oyun süresi (speedrun)\t")) + on_off(host_state.show_timer); },
+                         [&](int) { host_state.show_timer = !host_state.show_timer; }});
+        items.push_back({[&] { return std::string(photo_on ? txt("Photo mode (P)\tOn", "Fotoğraf modu (P)\tAçık") : txt("Photo mode (P)\tOff", "Fotoğraf modu (P)\tKapalı")); },
+                         [&](int) { host_state.photo_toggle = true; rt.request_break(); }});
         items.push_back({[&] { return std::string(txt("Hide HUD (screenshots, F12)\t", "HUD'u gizle (ekran görüntüsü, F12)\t")) + on_off(rt.gpu().hide_2d()); },
                          [&](int) { rt.gpu().set_hide_2d(!rt.gpu().hide_2d()); }});
         items.push_back({[&] { return std::string(quit_armed ? txt("Quit: press again", "Çıkış: tekrar basın") : txt("Quit the game", "Oyundan çık")); },
@@ -1575,7 +1717,8 @@ int main(int argc, char** argv) {
             DispatchMessageA(&msg);
         }
         if (!running) return;
-        if (show_menu_flag != 0 && rt.vblank_count() >= show_menu_flag) { show_menu_flag = 0; host_state.menu_open = true; } // Test
+        if (show_menu_flag != 0 && timeline_vb() >= show_menu_flag) { show_menu_flag = 0; host_state.menu_open = true; } // Test
+        if (photo_at_vb != 0 && timeline_vb() >= photo_at_vb) { photo_at_vb = 0; host_state.photo_toggle = true; rt.request_break(); } // Test
         if (host_state.menu_open) run_menu();
         if (!running) return;
         achievements.pump(); // Server answers (login, game, unlocks)
@@ -1610,16 +1753,19 @@ int main(int argc, char** argv) {
         u16 pressed = hidden_window ? 0u : gamepad.poll(); // Hidden test window: no real input
         float cam_x = 0.0f, cam_y = 0.0f;                  // Right stick (free camera)
         float raw_x = 0.0f, raw_y = 0.0f;
+        float walk_x = 0.0f, walk_y = 0.0f;                // Left stick (analog walking)
         if (!hidden_window) {
             gamepad.right_stick(raw_x, raw_y);
             cam_x = FreeCamera::shape(raw_x, 0.2f);
             cam_y = FreeCamera::shape(raw_y, 0.2f);
+            gamepad.left_stick(walk_x, walk_y);
         }
         for (const auto& pr : presses) {                    // Scripted --press, as in headless mode
-            if (rt.vblank_count() >= pr.at_vblank && rt.vblank_count() < pr.at_vblank + pr.frames) {
+            if (timeline_vb() >= pr.at_vblank && timeline_vb() < pr.at_vblank + pr.frames) {
                 pressed |= pr.bits;
                 if (pr.sx != 0.0f) cam_x = pr.sx;
                 if (pr.sy != 0.0f) cam_y = pr.sy;
+                if (pr.lx != 0.0f || pr.ly != 0.0f) { walk_x = pr.lx; walk_y = pr.ly; }
             }
         }
         if (!hidden_window && GetForegroundWindow() == hwnd) {
@@ -1647,9 +1793,41 @@ int main(int argc, char** argv) {
         } else {
             prev_l3r3 = static_cast<u16>(pressed & (pad::L3 | pad::R3));
         }
-        rt.set_pad_buttons(static_cast<u16>(~pressed));
+        if (photo_on) {
+            // Photo mode: right stick (J/L/I/K) turns and tilts, Start (P) leaves. The game gets no
+            // buttons; it replays the kept moment. (The struct's distance field does not change
+            // the picture, so there is no zoom.)
+            const float per = 1.0f / (rt.video_60hz() ? 60.0f : 50.0f);
+            photo_view.yaw += static_cast<s32>(std::lround(cam_x * 2048.0f * per));
+            photo_view.pitch = std::clamp(photo_view.pitch + static_cast<s32>(std::lround(cam_y * 640.0f * per)),
+                                          FreeCamera::PITCH_MIN, FreeCamera::PITCH_MAX);
+            if ((pressed & pad::START) && !(photo_prev & pad::START)) { host_state.photo_toggle = true; rt.request_break(); }
+            photo_prev = pressed;
+            rt.set_pad_buttons(0xFFFFu);
+            free_cam.set_view(rt, photo_view);
+            rt.spu().pop_samples(photo_drop, rt.spu().buffered_frames());
+            cutscene_fast = false;
+            // The first picture after the load was drawn before the kept moment (old camera); the
+            // second one is drawn from the camera written above
+            if (rt.gpu().display_swaps() < photo_swaps + 2u && ++photo_wait < 12u) return;
+            photo_wait = 0;
+            photo_reload = true; // Shown below, then the main loop loads the moment again
+            rt.request_break();
+        } else {
+            // The Start that left photo mode stays away from the game until it is let go
+            const u16 raw = pressed;
+            if (photo_prev & pad::START) pressed = static_cast<u16>(pressed & ~pad::START);
+            photo_prev = static_cast<u16>(photo_prev & raw);
+            rt.set_pad_buttons(static_cast<u16>(~pressed));
+        }
+        {
+            const bool fast = !photo_on && cutscene_speed > 1 && pressed == 0 && free_cam.in_cutscene(rt);
+            if (fast != cutscene_fast) host_log("Cutscene speed-up %s (vblank %u)", fast ? "on" : "off", rt.vblank_count());
+            cutscene_fast = fast;
+        }
         cheats.apply(rt);
-        if (free_cam_on) free_cam.apply(rt, cam_x, cam_y, rt.video_60hz() ? 60u : 50u);
+        if (free_cam_on && !photo_on) free_cam.apply(rt, cam_x, cam_y, rt.video_60hz() ? 60u : 50u);
+        analog_walk.update(rt, free_cam, analog_walk_on && !photo_on, walk_x, walk_y);
         {
             // Game log: each push of the right stick (or J/L/I/K), with the raw stick and what the
             // camera did, so a controller that does not turn it can be told apart from the game
@@ -1673,13 +1851,25 @@ int main(int argc, char** argv) {
         // Stream synthesized PS1 SPU 44.1 kHz Stereo PCM to Windows audio ring buffer (runahead:
         // the main loop takes the sound of the real vblank only)
         if (runahead == 0) audio.pump_from_spu(rt.spu());
-        achievements.do_frame(); // Real vblanks only (never the ones run ahead)
+        if (!photo_on) achievements.do_frame(); // Real vblanks only (never the ones run ahead or replayed)
         if (runahead > 0) return; // Real vblank: shown after running ahead
         } // !ra_show
 
         host_state.apply_gte_widening(hwnd); // Follows window resizes in "fill" mode
+        if (refresh_check-- == 0u) {
+            // Presents per vblank for the screen the window is on (checked every 2 s): 120 / 144 Hz
+            // get 2, 180 Hz 3, 240 Hz 4 (in-between pictures only with frame interpolation)
+            refresh_check = 120u;
+            const u32 hz = monitor_hz(hwnd), rate = rt.video_60hz() ? 60u : 50u;
+            const u32 m = presents_flag > 0 ? static_cast<u32>(presents_flag)
+                        : (high_refresh_on && rt.gpu().frame_interpolation() ? std::clamp((hz * 10u / rate + 1u) / 10u, 1u, 4u) : 1u);
+            if (m != rt.gpu().presents_per_vblank()) {
+                host_log("Screen %u Hz: %u picture(s) per game frame", hz, m);
+                rt.gpu().set_presents_per_vblank(m);
+            }
+        }
         if (d3d.is_initialized()) {
-            const u32 shown_vb = runahead > 0 ? ra_real_vb : rt.vblank_count(); // Runahead: count of the real timeline
+            const u32 shown_vb = runahead > 0 ? ra_real_vb : timeline_vb(); // Runahead: count of the real timeline
             const bool dump_now = !window_dump_path.empty() && shown_vb >= window_dump_frame;
             if (dump_now) d3d.request_backbuffer_dump(window_dump_path);
             std::filesystem::path shot;
@@ -1698,6 +1888,29 @@ int main(int argc, char** argv) {
             // No vsync: pacing comes from throttle_frame(), not the monitor's refresh rate
             d3d.present_vram(rt.gpu(), host_state.show_full_vram,
                              launcher::ASPECT_VALUES[std::clamp(host_state.aspect, 0, launcher::ASPECT_COUNT - 1)], false);
+            frame_presents = 1;
+            const u32 subs = rt.gpu().presents_per_vblank();
+            if (subs > 1u && !no_throttle && (GetAsyncKeyState(VK_TAB) & 0x8000) == 0) {
+                // High refresh rate screen: the other presents of this vblank, evenly between this
+                // vblank's slot and the next (the in-between pictures of PsxGpu, else the same picture)
+                const LONGLONG period = qpc_freq.QuadPart / (rt.video_60hz() ? 60 : 50) / (cutscene_fast ? cutscene_speed : 1);
+                for (u32 j = 1; j < subs; ++j) {
+                    const LONGLONG at = next_frame.QuadPart + period * static_cast<LONGLONG>(j) / static_cast<LONGLONG>(subs);
+                    for (;;) {
+                        LARGE_INTEGER now{};
+                        QueryPerformanceCounter(&now);
+                        const LONGLONG remain = at - now.QuadPart;
+                        if (remain <= 0) break;
+                        const LONGLONG ms = remain * 1000 / qpc_freq.QuadPart;
+                        Sleep(ms > 2 ? static_cast<DWORD>(ms - 1) : 0u);
+                    }
+                    rt.gpu().set_present_sub(j);
+                    d3d.present_vram(rt.gpu(), host_state.show_full_vram,
+                                     launcher::ASPECT_VALUES[std::clamp(host_state.aspect, 0, launcher::ASPECT_COUNT - 1)], false);
+                    ++frame_presents;
+                }
+                rt.gpu().set_present_sub(0);
+            }
             if (!shot.empty()) {
                 const bool ok = d3d.screenshot_ok();
                 host_log("Screenshot %s: %s", shot.filename().string().c_str(), ok ? "saved" : "NOT SAVED");
@@ -1710,7 +1923,7 @@ int main(int argc, char** argv) {
                 PostQuitMessage(0);
                 window_dump_path.clear();
             }
-            if (simulate_lost_vb != 0 && rt.vblank_count() >= simulate_lost_vb) {
+            if (simulate_lost_vb != 0 && timeline_vb() >= simulate_lost_vb) {
                 simulate_lost_vb = 0;
                 d3d.simulate_device_lost();
             }
@@ -1769,21 +1982,23 @@ int main(int argc, char** argv) {
             static u32 spd_vb0 = 0, spd_calls = 0, spd_lines = 0;
             LARGE_INTEGER now{};
             QueryPerformanceCounter(&now);
-            ++spd_calls;
-            if (spd_t0.QuadPart == 0) { spd_t0 = now; spd_vb0 = rt.vblank_count(); spd_calls = 0; }
+            spd_calls += frame_presents;
+            if (spd_t0.QuadPart == 0) { spd_t0 = now; spd_vb0 = timeline_vb(); spd_calls = 0; }
             const double sec = static_cast<double>(now.QuadPart - spd_t0.QuadPart) / static_cast<double>(qpc_freq.QuadPart);
             if (sec >= 10.0) {
                 if (spd_lines < 60 && !hidden_window) {
                     ++spd_lines;
-                    host_log("Speed: %.1f frames/s (target %d), %.1f presents/s, Tab %s, in-between frames %llu, sound queue %u ms", (rt.vblank_count() - spd_vb0) / sec,
+                    host_log("Speed: %.1f frames/s (target %d), %.1f presents/s, Tab %s, in-between frames %llu, sound queue %u ms", (timeline_vb() - spd_vb0) / sec,
                              rt.video_60hz() ? 60 : 50, spd_calls / sec, (GetAsyncKeyState(VK_TAB) & 0x8000) != 0 ? "held" : "up",
                              static_cast<unsigned long long>(rt.gpu().interp_shown()), audio.queue_ms());
                 }
                 spd_t0 = now;
-                spd_vb0 = rt.vblank_count();
+                spd_vb0 = timeline_vb();
                 spd_calls = 0;
             }
         }
+        static std::wstring stats_line; // F9 line, kept between its updates
+        if (!host_state.show_stats) stats_line.clear();
         if (host_state.show_stats && d3d.is_initialized()) {
             // F9 speed line, twice a second: pictures on screen per second, new game pictures per
             // second, emulation speed against the target
@@ -1792,22 +2007,31 @@ int main(int argc, char** argv) {
             static u64 st_swaps0 = 0;
             LARGE_INTEGER now{};
             QueryPerformanceCounter(&now);
-            ++st_calls;
-            if (st_t0.QuadPart == 0) { st_t0 = now; st_vb0 = rt.vblank_count(); st_swaps0 = rt.gpu().display_swaps(); st_calls = 0; }
+            st_calls += frame_presents;
+            if (st_t0.QuadPart == 0) { st_t0 = now; st_vb0 = timeline_vb(); st_swaps0 = rt.gpu().display_swaps(); st_calls = 0; }
             const double sec = static_cast<double>(now.QuadPart - st_t0.QuadPart) / static_cast<double>(qpc_freq.QuadPart);
             if (sec >= 0.5) {
                 const double target = rt.video_60hz() ? 60.0 : 50.0;
-                const double vbs = (rt.vblank_count() - st_vb0) / sec;
+                const double vbs = (timeline_vb() - st_vb0) / sec;
                 wchar_t line[160];
                 std::swprintf(line, 160, txt(L"%.0f fps on screen  |  game %.0f fps  |  speed %.0f%%",
                                              L"Ekranda %.0f fps  |  oyun %.0f fps  |  hız %%%.0f"),
                               st_calls / sec, static_cast<double>(rt.gpu().display_swaps() - st_swaps0) / sec, vbs / target * 100.0);
-                d3d.set_stats_text(line);
+                stats_line = line;
                 st_t0 = now;
-                st_vb0 = rt.vblank_count();
+                st_vb0 = timeline_vb();
                 st_swaps0 = rt.gpu().display_swaps();
                 st_calls = 0;
             }
+        }
+        if (d3d.is_initialized()) {
+            std::wstring text = stats_line; // Empty: the box is not drawn
+            if (host_state.show_timer) {
+                if (!text.empty()) text += L'\n';
+                static PlayTimeClock play_clock;
+                text += play_clock.text(rt);
+            }
+            d3d.set_stats_text(text);
         }
     };
 
@@ -1849,6 +2073,50 @@ int main(int argc, char** argv) {
                 rt.runahead_snapshot(true);
                 ra_phase = 0;
             }
+            const bool photo_leave = photo_on && (host_state.photo_toggle || !running || host_state.state_op != Win32HostState::OP_NONE);
+            if (photo_leave) {
+                // Back to the kept moment with the game's own camera; play goes on from there
+                const u32 vb_before = rt.vblank_count();
+                if (!rt.load_state_fast(photo_state, ctx)) host_log("Photo mode: state could not be restored");
+                photo_vb_lost += vb_before - rt.vblank_count();
+                photo_on = photo_reload = false;
+                photo_state.clear();
+                rt.gpu().set_hide_2d(photo_hid_2d);
+                rt.gpu().set_frame_interpolation(photo_interp);
+                host_state.show_notice(hwnd, txt("Photo mode off", "Fotoğraf modu kapandı"));
+                host_log("Photo mode off");
+            } else if (host_state.photo_toggle && running) {
+                FreeCamera::View v;
+                if (runahead > 0) {
+                    host_state.show_notice(hwnd, txt("Photo mode does not work with run-ahead", "Fotoğraf modu gecikme azaltmayla çalışmaz"));
+                } else if (!free_cam.field_view(rt, v)) {
+                    host_state.show_notice(hwnd, txt("Photo mode: only while walking in the field", "Fotoğraf modu: yalnızca alanda yürürken"));
+                    host_log("Photo mode refused: %s", FreeCamera::status_text(free_cam.status()));
+                } else {
+                    photo_state = rt.save_state(ctx);
+                    photo_view = v;
+                    photo_on = true;
+                    photo_reload = false;
+                    photo_wait = 0;
+                    photo_prev = 0xFFFFu; // A Start still held from opening does not close it
+                    photo_swaps = rt.gpu().display_swaps();
+                    photo_hid_2d = rt.gpu().hide_2d();
+                    photo_interp = rt.gpu().frame_interpolation();
+                    rt.gpu().set_frame_interpolation(false); // Every picture is a replay of the same moment
+                    rt.gpu().set_hide_2d(true);
+                    host_state.show_notice(hwnd, txt("Photo mode: right stick turns and tilts, F12 picture, Start leaves",
+                                                     "Fotoğraf modu: sağ çubuk döndürür ve eğer, F12 resim, Start çıkar"), 5000);
+                    host_log("Photo mode on: yaw %d pitch %d", v.yaw, v.pitch);
+                }
+            } else if (photo_on && photo_reload) {
+                photo_reload = false;
+                const u32 vb_before = rt.vblank_count();
+                if (!rt.load_state_fast(photo_state, ctx)) host_log("Photo mode: state could not be restored");
+                photo_vb_lost += vb_before - rt.vblank_count();
+                free_cam.set_view(rt, photo_view);
+                photo_swaps = rt.gpu().display_swaps();
+            }
+            host_state.photo_toggle = false;
             if (!running) {
                 // Quitting, stopped at a clean point: keep the state for "continue where you left off"
                 if (autosave_on) save_state_file(state_file(0), txt("Autosave", "Otomatik kayıt"));
@@ -1881,6 +2149,8 @@ int main(int argc, char** argv) {
             }
         }
         host_log(running ? "Emulation stopped (CPU halted), window open" : "Emulation stopped");
+        if (analog_walk_on) host_log("Analog walking: %s, %llu steps turned to the stick", analog_walk.hooked() ? "found" : "not found",
+                                     static_cast<unsigned long long>(analog_walk.steps_turned()));
         while (running) {
             present_and_pump();
         }
@@ -1893,6 +2163,10 @@ int main(int argc, char** argv) {
         settings.aspect     = host_state.aspect;
         settings.muted      = audio.is_muted();
         settings.show_fps   = host_state.show_stats;
+        settings.show_timer = host_state.show_timer;
+        settings.cutscene_speed = cutscene_speed;
+        settings.high_refresh = high_refresh_on;
+        settings.analog_walk  = analog_walk_on;
         // In-game menu changes
         settings.internal_scale = static_cast<int>(rt.gpu().internal_scale());
         settings.frame_interp   = runahead == 0 ? rt.gpu().frame_interpolation() : settings.frame_interp;
