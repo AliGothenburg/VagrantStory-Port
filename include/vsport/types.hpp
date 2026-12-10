@@ -4,6 +4,13 @@
 #include <cstdint>
 #include <string_view>
 
+// Functions on the hottest paths that compilers must not leave as calls
+#if defined(_MSC_VER)
+#define VSPORT_FORCEINLINE __forceinline
+#else
+#define VSPORT_FORCEINLINE inline __attribute__((always_inline))
+#endif
+
 namespace vsport {
 
 using u8  = std::uint8_t;

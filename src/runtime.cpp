@@ -87,6 +87,7 @@ void PsxRuntime::reset() {
     gte_.reset();
     gpu_sync();
     gpu_.reset();
+    gpu_pal_ = gpu_.is_pal();
     cdrom_.reset();
     cdrom_.attach_disc(disc_);
     cdrom_.attach_spu(&spu_);
@@ -206,7 +207,7 @@ void PsxRuntime::load_overlay(u32 kseg0_addr, std::span<const u8> data) {
     }
 }
 
-u8 PsxRuntime::read8(u32 vaddr) {
+u8 PsxRuntime::read8_any(u32 vaddr) {
     const u32 paddr = mask_psx_addr(vaddr);
     if (paddr < ram_.size()) {
         return ram_[paddr];
@@ -223,7 +224,7 @@ u8 PsxRuntime::read8(u32 vaddr) {
     return 0;
 }
 
-u16 PsxRuntime::read16(u32 vaddr) {
+u16 PsxRuntime::read16_any(u32 vaddr) {
     const u32 paddr = mask_psx_addr(vaddr);
     if (paddr + 1 < ram_.size()) {
         return load_le16(&ram_[paddr]);
@@ -241,7 +242,7 @@ u16 PsxRuntime::read16(u32 vaddr) {
 }
 
 
-u32 PsxRuntime::read32(u32 vaddr) {
+u32 PsxRuntime::read32_any(u32 vaddr) {
     const u32 paddr = mask_psx_addr(vaddr);
     if (paddr + 3 < ram_.size()) {
         return load_le32(&ram_[paddr]);
@@ -434,7 +435,7 @@ u32 PsxRuntime::read_mmio32(u32 paddr) {
         case 0x1F8010F0u: return dpcr_;
         case 0x1F8010F4u: return dicr_;
         case 0x1F801810u: gpu_sync(); return gpu_.read_gpuread();
-        case 0x1F801814u: return gpu_.read_gpustat();
+        case 0x1F801814u: return gpu_.read_gpustat(); // No wait for the drawing thread (it would serialize the two)
         case 0x1F801820u: return mdec_.read_data();
         case 0x1F801824u: return mdec_.read_status();
         default:
@@ -1036,27 +1037,35 @@ void PsxRuntime::tick_hardware(CpuContext& ctx, u64 elapsed_cycles) {
         }
     }
 
+    // Timer 2 advances one step per 8 cycles. The steps of this tick are taken at once: up to the
+    // next target hit (reset, flag, IRQ, as one step at a time did), then the rest
     sysclk8_accum_ += elapsed_cycles;
-    while (sysclk8_accum_ >= 8ull) {
-        sysclk8_accum_ -= 8ull;
+    for (u64 n = sysclk8_accum_ / 8ull; n > 0;) {
         const u32 step = ((timers_[2].mode & 0x0200u) != 0) ? 1u : 8u;
-        const u32 next = static_cast<u32>(timers_[2].counter) + step;
-        if ((timers_[2].mode & 0x0008u) != 0 && timers_[2].target > 0 && next >= timers_[2].target) {
-            timers_[2].counter = 0;
-            timers_[2].mode |= 0x0800u;
-            if ((timers_[2].mode & 0x0010u) != 0) {
-                i_stat_ |= (1u << 6);
-                deliver_kernel_event(0xF2000002u, 0x0002u);
+        const u32 counter = timers_[2].counter, target = timers_[2].target;
+        if ((timers_[2].mode & 0x0008u) != 0 && target > 0) {
+            // Steps until counter + k * step >= target (k >= 1)
+            const u64 k = counter >= target ? 1ull : std::max<u64>(1ull, (target - counter + step - 1u) / step);
+            if (k <= n) {
+                n -= k;
+                timers_[2].counter = 0;
+                timers_[2].mode |= 0x0800u;
+                if ((timers_[2].mode & 0x0010u) != 0) {
+                    i_stat_ |= (1u << 6);
+                    deliver_kernel_event(0xF2000002u, 0x0002u);
+                }
+                continue;
             }
-        } else {
-            timers_[2].counter = static_cast<u16>(next);
         }
+        timers_[2].counter = static_cast<u16>(counter + n * step);
+        n = 0;
     }
+    sysclk8_accum_ %= 8ull;
 
     // 2. VBlank IRQ0 (~677,376 cycles @ 50Hz PAL / ~564,480 @ 60Hz NTSC), following the video
     //    mode the game programmed via GP1(08h)
     vblank_accum_ += elapsed_cycles;
-    const u64 VBLANK_PERIOD = (gpu_.is_pal() && !pal60_) ? 677'376ull : 564'480ull;
+    const u64 VBLANK_PERIOD = (gpu_pal_ && !pal60_) ? 677'376ull : 564'480ull;
     if (vblank_accum_ >= VBLANK_PERIOD) {
         vblank_accum_ -= VBLANK_PERIOD;
         ++vblank_frames_;
@@ -1814,6 +1823,11 @@ void PsxRuntime::gpu_flush_hr() {
 void PsxRuntime::gpu_gp1(u32 word) {
     // Display settings: in order with the drawing (the host reads them only after gpu_sync, the
     // emulation only the atomic GPUSTAT)
+    // The video standard is kept here at once (the vblank timing reads it every tick, also while
+    // the drawing thread has not reached this word yet): GP1(00) reset = NTSC, GP1(08) bit 3 = PAL
+    const u32 cmd = (word >> 24) & 0x3Fu;
+    if (cmd == 0x00u) gpu_pal_ = false;
+    else if (cmd == 0x08u) gpu_pal_ = ((word >> 3) & 1u) != 0;
     if (gpu_worker_) gpu_worker_->push(GpuWorker::GP1, word);
     else gpu_.write_gp1(word);
 }
@@ -2128,6 +2142,7 @@ bool PsxRuntime::has_recompiled_func(u32 vaddr) const noexcept {
 }
 
 RecompFunc PsxRuntime::find_aot_func(u32 canonical_addr) {
+    if (aot_funcs_.empty()) return nullptr; // The interpreter only (released builds): no lookup per call
     static const struct DenyRange {
         u32 lo = 0, hi = 0;
         DenyRange() {
@@ -2190,7 +2205,7 @@ void PsxRuntime::call_function(CpuContext& ctx, u32 target_pc) {
     }
 
     const u32 canonical = to_kseg0(target_pc);
-    discovered_calls_.insert(canonical);
+    if (record_calls_) discovered_calls_.insert(canonical);
     run_entry_hook(ctx, canonical);
 
     if (RecompFunc aot = find_aot_func(canonical)) {
@@ -2261,19 +2276,26 @@ void PsxRuntime::call_function(CpuContext& ctx, u32 target_pc) {
     }
 }
 
-void PsxRuntime::step_interpreter(CpuContext& ctx) {
+// One instruction. Inlined into the loops below, so a run of instructions pays the call (and its
+// saving / restoring of registers) once, not per instruction
+VSPORT_FORCEINLINE void PsxRuntime::step_one(CpuContext& ctx) {
     if (ctx.halted) return;
 
     // Periodic hardware tick every 64 instructions
     if ((ctx.cycles - last_hw_cycle_) >= 64ull) {
         const u64 delta = ctx.cycles - last_hw_cycle_;
         last_hw_cycle_  = ctx.cycles;
+#ifdef VSPORT_PROFILE
+        const ProfileScope prof_tick(profile_.tick_ns);
+        ++profile_.ticks;
+#endif
         tick_hardware(ctx, delta);
     }
 
     const u32 cur_pc    = ctx.pc;
     const u32 masked_pc = mask_psx_addr(cur_pc);
-    if (handle_bios_vector(ctx, masked_pc)) {
+    // BIOS calls jump to 0xA0 / 0xB0 / 0xC0 (tested here, not through a call on every instruction)
+    if ((masked_pc == 0xA0u || masked_pc == 0xB0u || masked_pc == 0xC0u) && handle_bios_vector(ctx, masked_pc)) {
         ctx.cycles += 3;
         return;
     }
@@ -2285,7 +2307,12 @@ void PsxRuntime::step_interpreter(CpuContext& ctx) {
     ctx.next_pc    = ctx.pc + 4u;
     ctx.cycles += 3;
 
-    const DecodedInst i = decode_mips(word);
+    // Decoding depends on the instruction word only: a small direct-mapped table keyed by the
+    // address keeps the decoded form while the word there is the same (code loaded over it has
+    // other words, so it is decoded again)
+    DecodedInst& slot = decode_cache_[(cur_pc >> 2) & (DECODE_CACHE_SIZE - 1u)];
+    if (slot.raw != word) slot = decode_mips(word);
+    const DecodedInst& i = slot;
     const u32 rs_val = ctx.get_reg(i.rs);
     const u32 rt_val = ctx.get_reg(i.rt);
 
@@ -2305,7 +2332,7 @@ void PsxRuntime::step_interpreter(CpuContext& ctx) {
             ctx.set_reg(i.rd, cur_pc + 8u);
             ctx.next_pc          = rs_val;
             pending_aot_call_pc_ = to_kseg0(rs_val);
-            discovered_calls_.insert(to_kseg0(rs_val));
+            if (record_calls_) discovered_calls_.insert(to_kseg0(rs_val));
             break;
         case MipsOp::J:
             ctx.next_pc = i.jump_target(cur_pc);
@@ -2316,7 +2343,7 @@ void PsxRuntime::step_interpreter(CpuContext& ctx) {
             ctx.next_pc = tgt;
             if (mask_psx_addr(tgt) >= 0x1000u) {
                 pending_aot_call_pc_ = to_kseg0(tgt);
-                discovered_calls_.insert(to_kseg0(tgt));
+                if (record_calls_) discovered_calls_.insert(to_kseg0(tgt));
             }
             break;
         }
@@ -2449,6 +2476,10 @@ void PsxRuntime::step_interpreter(CpuContext& ctx) {
     }
 }
 
+void PsxRuntime::step_interpreter(CpuContext& ctx) {
+    step_one(ctx);
+}
+
 u64 PsxRuntime::run(CpuContext& ctx, u64 max_steps) {
     const u64 start      = ctx.cycles;
     const u64 prev_limit = cycle_limit_;
@@ -2468,7 +2499,11 @@ u64 PsxRuntime::run(CpuContext& ctx, u64 max_steps) {
                 continue;
             }
         }
-        step_interpreter(ctx);
+        // Instructions until something the loop above must look at: a call that may go to compiled
+        // code or an entry hook, a stop request, the end of the budget
+        do {
+            step_one(ctx);
+        } while (!ctx.halted && pending_aot_call_pc_ == 0 && !break_requested_ && (ctx.cycles - start) < max_steps);
     }
 
     cycle_limit_     = prev_limit;

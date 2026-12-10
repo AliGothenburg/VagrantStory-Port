@@ -207,6 +207,7 @@ void PsxRuntime::serialize_state(StateIO& io, CpuContext& ctx) {
 
     gte_.serialize(io);
     gpu_.serialize(io);
+    gpu_pal_ = gpu_.is_pal(); // The emulation thread's copy follows a loaded GPU
     cdrom_.serialize(io);
     mdec_.serialize(io);
     spu_.serialize(io);

@@ -3,6 +3,13 @@
 #include <cstdlib>
 #include "vsport/psx_gpu.hpp"
 
+// Lambdas in the drawing loops that compilers must not leave as calls (MSVC did)
+#if defined(_MSC_VER)
+#define VSPORT_LAMBDA_INLINE [[msvc::forceinline]]
+#else
+#define VSPORT_LAMBDA_INLINE __attribute__((always_inline))
+#endif
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -899,7 +906,7 @@ void PsxGpu::rasterize_triangle(const Vertex& v0, const Vertex& v1_in, const Ver
     const u32 tp_x = (texpage_word & 0x0Fu) * 64u, tp_y = ((texpage_word >> 4) & 0x01u) * 256u;
     const u32 depth = (texpage_word >> 7) & 0x03u;
     const u32 clut_x = (clut_word & 0x3Fu) * 16u, clut_y = (clut_word >> 6) & 0x1FFu;
-    const auto texel_at = [&](u8 tu, u8 tv) -> u16 {
+    const auto texel_at = [&](u8 tu, u8 tv) VSPORT_LAMBDA_INLINE -> u16 {
         tu = static_cast<u8>((tu & ~mask_x) | (off_x & mask_x));
         tv = static_cast<u8>((tv & ~mask_y) | (off_y & mask_y));
         if (depth == 0) {
@@ -938,8 +945,8 @@ void PsxGpu::rasterize_triangle(const Vertex& v0, const Vertex& v1_in, const Ver
         s64 rq = sr.q, rr = sr.r, gq = sg.q, gr = sg.r, bq = sb.q, br = sb.r, uq = su.q, ur = su.r, vq = sv.q, vr = sv.r;
         const s64 rdq = dsr.dq, rdr = dsr.dr, gdq = dsg.dq, gdr = dsg.dr, bdq = dsb.dq, bdr = dsb.dr;
         const s64 udq = dsu.dq, udr = dsu.dr, vdq = dsv.dq, vdr = dsv.dr;
-        const auto next = [&] {
-            const auto step = [area](s64& q, s64& r, s64 dq, s64 dr) {
+        const auto next = [&]() VSPORT_LAMBDA_INLINE {
+            const auto step = [area](s64& q, s64& r, s64 dq, s64 dr) VSPORT_LAMBDA_INLINE {
                 r += dr;
                 const s64 carry = static_cast<s64>(r >= area);
                 q += dq + carry;

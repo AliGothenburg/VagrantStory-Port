@@ -3,6 +3,7 @@
 #include "vsport/cdrom_iso.hpp"
 #include "vsport/gte.hpp"
 #include "vsport/memcard.hpp"
+#include "vsport/mips_decoder.hpp"
 #include "vsport/psx_cdrom.hpp"
 #include "vsport/psx_exe.hpp"
 #include "vsport/psx_gpu.hpp"
@@ -11,7 +12,9 @@
 #include "vsport/types.hpp"
 
 #include <array>
+#include <bit>
 #include <chrono>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <set>
@@ -45,9 +48,34 @@ public:
     }
 
     // Memory Bus Access (handles KUSEG/KSEG0/KSEG1, RAM, Scratchpad, MMIO, BIOS)
-    [[nodiscard]] u8  read8(u32 vaddr);
-    [[nodiscard]] u16 read16(u32 vaddr);
-    [[nodiscard]] u32 read32(u32 vaddr);
+    static_assert(std::endian::native == std::endian::little, "RAM reads below copy little-endian words as they are");
+    // RAM is read here directly (inline: every instruction fetch and most loads, also from the
+    // compiled game code); scratchpad, BIOS and I/O go through the *_any functions
+    [[nodiscard]] VSPORT_FORCEINLINE u8 read8(u32 vaddr) {
+        const u32 p = mask_psx_addr(vaddr);
+        return p < ram_.size() ? ram_[p] : read8_any(vaddr);
+    }
+    [[nodiscard]] VSPORT_FORCEINLINE u16 read16(u32 vaddr) {
+        const u32 p = mask_psx_addr(vaddr);
+        if (p + 1u < ram_.size()) {
+            u16 v;
+            std::memcpy(&v, &ram_[p], 2); // Little-endian hosts (x86-64, ARM64), as the PS1
+            return v;
+        }
+        return read16_any(vaddr);
+    }
+    [[nodiscard]] VSPORT_FORCEINLINE u32 read32(u32 vaddr) {
+        const u32 p = mask_psx_addr(vaddr);
+        if (p + 3u < ram_.size()) {
+            u32 v;
+            std::memcpy(&v, &ram_[p], 4);
+            return v;
+        }
+        return read32_any(vaddr);
+    }
+    [[nodiscard]] u8  read8_any(u32 vaddr);
+    [[nodiscard]] u16 read16_any(u32 vaddr);
+    [[nodiscard]] u32 read32_any(u32 vaddr);
 
     void write8(u32 vaddr, u8 val);
     void write16(u32 vaddr, u16 val);
@@ -94,7 +122,7 @@ public:
     // game that counts vblanks runs at NTSC speed (the PAL release is otherwise ~17% slower)
     void set_pal60(bool on) noexcept { pal60_ = on; }
     // The rate vblanks really come at (what the host paces presentation to)
-    [[nodiscard]] bool video_60hz() const noexcept { return !gpu_.is_pal() || pal60_; }
+    [[nodiscard]] bool video_60hz() const noexcept { return !gpu_pal_ || pal60_; }
     [[nodiscard]] bool pal60() const noexcept { return pal60_; }
     void set_cpu_overclock(u32 percent) noexcept { cpu_overclock_percent_ = percent < 100u ? 100u : (percent > 400u ? 400u : percent); }
     // Controller type: DualShock (config commands, vibration motors, analog mode) or plain digital pad
@@ -151,7 +179,7 @@ public:
     // The host checks itself that the code there is the function it means (overlays change).
     // Each user has its own slot (HOOK_INSTANT_TEXT, HOOK_ANALOG_WALK).
     // Profiling builds (VSPORT_PROFILE): time spent in GPU DMA (drawing lists) and SPU synthesis
-    struct Profile { u64 gpu_ns = 0, spu_ns = 0; };
+    struct Profile { u64 gpu_ns = 0, spu_ns = 0, tick_ns = 0, ticks = 0; };
     [[nodiscard]] Profile& profile() noexcept { return profile_; }
     static constexpr u32 HOOK_INSTANT_TEXT = 0, HOOK_ANALOG_WALK = 1, HOOK_ANALOG_FACE = 2, HOOK_SLOTS = 3;
     void set_entry_hook(u32 slot, u32 kseg0_addr, std::function<void(CpuContext&)> fn) {
@@ -162,10 +190,14 @@ public:
 
     // Executes a single MIPS instruction in interpreter mode
     void step_interpreter(CpuContext& ctx);
+    void step_one(CpuContext& ctx); // The instruction itself (inlined into step_interpreter and run)
 
     // Runs up to max_steps instructions
     u64 run(CpuContext& ctx, u64 max_steps);
 
+    // Call targets seen by the interpreter (for finding functions to compile); off unless asked,
+    // it costs a set insert on every call
+    void set_record_calls(bool on) noexcept { record_calls_ = on; }
     [[nodiscard]] const std::set<u32>& discovered_call_targets() const noexcept { return discovered_calls_; }
     [[nodiscard]] std::span<const u8> ram_span() const noexcept { return ram_; }
     [[nodiscard]] u32 vblank_count() const noexcept { return vblank_frames_; }
@@ -351,6 +383,7 @@ private:
     void gpu_vblank();                      // GPU vblank / upscaled picture finish, queued like GP0
     void gpu_flush_hr();
     Profile profile_;
+    bool gpu_pal_ = false; // GPU set to PAL (GP1(08)), kept by the emulation thread (see gpu_gp1)
     struct ProfileScope {
         static u64 now_ns() noexcept {
             return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -369,6 +402,9 @@ private:
     }
     u32 saved_aot_pc_        = 0;
     std::set<u32> discovered_calls_;
+    static constexpr u32 DECODE_CACHE_SIZE = 1u << 16; // Decoded instructions by address (step_interpreter)
+    std::vector<DecodedInst> decode_cache_ = std::vector<DecodedInst>(DECODE_CACHE_SIZE, decode_mips(0));
+    bool record_calls_ = false;
 };
 
 } // namespace vsport

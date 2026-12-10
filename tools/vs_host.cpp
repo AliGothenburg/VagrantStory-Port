@@ -8,6 +8,7 @@
 #include "vsport/psx_exe.hpp"
 #include "vsport/runtime.hpp"
 #include "launcher_win32.hpp"
+#include "sampler_win32.hpp"
 #ifdef _WIN32
 #include "vsport/d3d11_renderer.hpp"
 #include "vsport/win32_audio.hpp"
@@ -1208,11 +1209,15 @@ int main(int argc, char** argv) {
                     static const char* names[8] = {"polygons", "lines", "rectangles", "fills", "VRAM copies", "upload words", "upload tracking", "other"};
                     std::printf("[profile] %u vblanks in %.0f ms (%.3f ms each); per vblank: GPU DMA %.3f ms, SPU %.3f ms\n", vbs, ms, ms / vbs,
                                 rt.profile().gpu_ns / 1e6 / vbs, rt.profile().spu_ns / 1e6 / vbs);
+                    std::printf("[profile]   hardware ticks %.3f ms per vblank (%.0f ticks)\n", rt.profile().tick_ns / 1e6 / vbs, rt.profile().ticks / static_cast<double>(vbs));
                     std::printf("[profile]   triangle pixels %.0f, rows %.0f per vblank\n", g.tri_pixels / static_cast<double>(vbs), g.tri_rows / static_cast<double>(vbs));
                     for (int i = 0; i < 8; ++i)
                         std::printf("[profile]   %-16s %8.3f ms per vblank (%llu commands)\n", names[i], g.ns[i] / 1e6 / vbs, static_cast<unsigned long long>(g.count[i]));
                 }
             } prof_print{rt, prof_t0, prof_vb0};
+#ifdef _WIN32
+            SamplingProfiler sampler; // Where the time goes, by function (printed at the end)
+#endif
 #endif
             while (!ctx.halted && executed < max_cycles) {
                 executed += rt.run(ctx, max_cycles - executed);
