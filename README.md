@@ -227,6 +227,19 @@ stay in Turkish in every language, so existing setups keep working.
 When started from a terminal, `VagrantStory.exe` writes its log to that terminal. For development
 and debugging options use the console build `build/vs_host.exe`.
 
+### RecompLauncher
+
+The releases carry a `recomplauncher.json`, so [RecompLauncher](https://recomplauncher.com) can set
+the game up by itself: it asks for your disc image, checks that it is Vagrant Story, shows the
+port's settings on the game's page and backs up the `saves` folder. For the European disc it also
+takes the `.sbi` file (not needed when that file is next to the `.cue` with the same name). The
+settings are the same `VagrantStory.ini`; on Linux the launcher's copy keeps its ini and saves in
+its own folder instead of `~/.local/share/VagrantStory` (saves already there are copied over once). If you skip the launcher's Easy Setup, the
+port's own settings window opens as usual.
+
+Other launchers and shortcuts can start the game the same way:
+`VagrantStory.exe --play --disc="path\to\game.cue"` starts at once with the saved settings (without
+`--disc`: with the saved disc). `--sbi=FILE` is optional; Shift still opens the settings window.
 ## Linux, Steam Deck and Android
 
 The Linux and Android builds run the same game core with SDL3 (`tools/sdl_host.cpp`): window,

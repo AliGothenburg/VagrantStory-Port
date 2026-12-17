@@ -52,7 +52,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const char* VERSION = "0.5.2";
+constexpr const char* VERSION = "0.5.3";
 
 // ---------------------------------------------------------------------------------------------
 // Log: VagrantStory.log in the data folder, plus SDL_Log (console / Android logcat)
@@ -927,6 +927,7 @@ struct App {
     fs::path disc_arg, sbi_arg, load_state_arg, window_dump_path, cover_arg, cover_bg_arg;
     u32 window_dump_frame = 0;
     bool hidden = false, no_throttle = false;
+    bool from_launcher = false; // --play
     bool test_menu = false; // --show-menu: the menu is open from the start (screenshots)
     int scale_arg = 0;
 
@@ -942,7 +943,12 @@ struct App {
         for (std::size_t p = notice.find('\n'); p != std::string::npos; p = notice.find('\n', p)) notice.replace(p, 1, " - ");
         notice_until = SDL_GetTicks() + ms;
     }
-    void save_settings() const { launcher::save_settings(launcher::settings_path(), settings); }
+    bool big_picture_fullscreen = false; // Full screen only for this run (RecompLauncher's Big Picture mode)
+    void save_settings() const {
+        launcher::GameSettings s = settings;
+        if (big_picture_fullscreen) s.fullscreen = false;
+        launcher::save_settings(launcher::settings_path(), s);
+    }
 
     fs::path cover_png() const { return data / "kapak.png"; }
     // Android: asks for the Rood Inverse shortcut on the home screen (made first if needed)
@@ -1049,6 +1055,7 @@ struct App {
 
     void toggle_fullscreen() {
         settings.fullscreen = !settings.fullscreen;
+        big_picture_fullscreen = false; // The player's own choice now
         SDL_SetWindowFullscreen(video.window, settings.fullscreen);
     }
 
@@ -1738,6 +1745,29 @@ fs::path find_data_dir() {
 #endif
 }
 
+// RecompLauncher puts an ini next to the program, which makes that folder the data folder. Saves made
+// before that are in the user's data folder: copied over once (the old ones stay), or they would
+// look lost.
+void bring_user_saves(const fs::path& data) {
+#if !defined(_WIN32) && !defined(SDL_PLATFORM_ANDROID)
+    std::error_code ec;
+    if (fs::exists(data / "saves", ec)) return;
+    char* pref = SDL_GetPrefPath("", "VagrantStory");
+    if (!pref) return;
+    const fs::path old = path_from_utf8(pref) / "saves";
+    SDL_free(pref);
+    if (!fs::is_directory(old, ec)) return;
+    // Under another name until it is complete: a copy cut short is made again on the next start
+    const fs::path part = data / "saves.part";
+    fs::remove_all(part, ec);
+    fs::copy(old, part, fs::copy_options::recursive, ec);
+    if (!ec) fs::rename(part, data / "saves", ec);
+    host_log("Saves copied from %s: %s", path_to_utf8(old).c_str(), ec ? ec.message().c_str() : "ok");
+#else
+    (void)data;
+#endif
+}
+
 // One line from the terminal without showing what is typed (a password)
 std::string read_password_line() {
     std::string s;
@@ -1766,10 +1796,13 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if ((a == "--disc" || a == "-d") && i + 1 < argc) app.disc_arg = path_from_utf8(argv[++i]);
+        else if (a.rfind("--disc=", 0) == 0) app.disc_arg = path_from_utf8(a.substr(7));
         else if (a == "--sbi" && i + 1 < argc) app.sbi_arg = path_from_utf8(argv[++i]);
+        else if (a.rfind("--sbi=", 0) == 0) app.sbi_arg = path_from_utf8(a.substr(6));
         else if (a == "--load-state" && i + 1 < argc) app.load_state_arg = path_from_utf8(argv[++i]);
         else if (a == "--scale" && i + 1 < argc) app.scale_arg = std::atoi(argv[++i]);
         else if (a == "--hidden") app.hidden = true;
+        else if (a == "--play") app.from_launcher = true;
         else if (a == "--show-menu") app.test_menu = true;
         else if (a == "--show-touch") app.touch.visible = true;
         else if (a == "--no-throttle") app.no_throttle = true;
@@ -1810,6 +1843,7 @@ int main(int argc, char** argv) {
     g_log = std::fopen(path_to_utf8(app.data / "VagrantStory.log").c_str(), "w");
     host_log("Vagrant Story Native Port %s, SDL %d.%d.%d, %s", VERSION, SDL_MAJOR_VERSION, SDL_MINOR_VERSION, SDL_MICRO_VERSION, SDL_GetPlatform());
     host_log("Data folder: %s", path_to_utf8(app.data).c_str());
+    if (app.from_launcher) bring_user_saves(app.data);
 
     {
         std::error_code ec;
@@ -1853,9 +1887,10 @@ int main(int argc, char** argv) {
 #endif
         app.settings.rumble = true;
     }
-    if (!app.disc_arg.empty()) {
-        app.settings.disc = app.disc_arg;
-        app.settings.sbi = app.sbi_arg;
+    launcher::use_disc(app.settings, app.disc_arg, app.sbi_arg);
+    if (launcher::started_from_big_picture() && !app.settings.fullscreen) {
+        app.settings.fullscreen = true;
+        app.big_picture_fullscreen = true;
     }
     if (app.settings.touch_controls == 1) app.touch.visible = true;
     if (!app.cover_arg.empty()) {

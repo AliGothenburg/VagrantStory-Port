@@ -145,6 +145,24 @@ void apply_preset(GameSettings& s, Preset p) {
     if (enh) s.renderer = 0; // Frame interpolation and 4x need the graphics card renderer
 }
 
+void use_disc(GameSettings& s, const std::filesystem::path& disc, const std::filesystem::path& sbi) {
+    if (!disc.empty() && disc != s.disc) {
+        s.disc = disc;
+        s.sbi.clear();
+    }
+    if (!sbi.empty()) s.sbi = sbi;
+}
+
+bool started_from_big_picture() {
+#ifdef _WIN32
+    wchar_t mode[16]{};
+    return GetEnvironmentVariableW(L"RECOMPLAUNCHER_MODE", mode, 16) == 10 && std::wstring(mode) == L"bigpicture";
+#else
+    const char* mode = std::getenv("RECOMPLAUNCHER_MODE");
+    return mode && std::string(mode) == "bigpicture";
+#endif
+}
+
 void save_settings(const std::filesystem::path& ini, const GameSettings& s) {
     std::ofstream out(ini, std::ios::binary | std::ios::trunc);
     out << "# Vagrant Story Native Port settings (hold Shift while starting the game to open the settings window)\n";

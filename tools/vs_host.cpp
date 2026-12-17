@@ -41,6 +41,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h> // CommandLineToArgvW
 #include <mmsystem.h> // timeBeginPeriod / timeEndPeriod (winmm)
 
 // Laptops with two graphics cards: ask the NVIDIA / AMD drivers for the dedicated one
@@ -686,12 +687,32 @@ int main(int argc, char** argv) {
         return true;
     };
 
+    // Paths come from the Unicode command line: argv only holds the system code page's letters
+    const auto path_arg = [&](int i, std::size_t skip) {
+#ifdef _WIN32
+        int n = 0;
+        if (LPWSTR* w = CommandLineToArgvW(GetCommandLineW(), &n)) {
+            const std::filesystem::path p = (n == argc) ? std::filesystem::path(std::wstring(w[i]).substr(skip))
+                                                        : std::filesystem::path(argv[i] + skip);
+            LocalFree(w);
+            return p;
+        }
+#endif
+        return std::filesystem::path(argv[i] + skip);
+    };
+    bool play_flag = false; // --play: start at once with the saved settings (launchers, shortcuts)
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if ((arg == "--disc" || arg == "-d") && i + 1 < argc) {
-            disc_path = argv[++i];
+            disc_path = path_arg(++i, 0);
+        } else if (arg.rfind("--disc=", 0) == 0) {
+            disc_path = path_arg(i, 7);
         } else if (arg == "--sbi" && i + 1 < argc) {
-            sbi_path = argv[++i];
+            sbi_path = path_arg(++i, 0);
+        } else if (arg.rfind("--sbi=", 0) == 0) {
+            sbi_path = path_arg(i, 6);
+        } else if (arg == "--play") {
+            play_flag = true;
         } else if (arg == "--memcard" && i + 1 < argc) {
             memcard_path = argv[++i];
         } else if (arg == "--scale" && i + 1 < argc) {
@@ -907,7 +928,7 @@ int main(int argc, char** argv) {
         return 1;
     };
 
-    // Settings from VagrantStory.ini, used when the game is started without --disc (double-click)
+    // Settings from VagrantStory.ini, used when the game is started without --disc (double-click) or with --play
     launcher::GameSettings settings;
     bool use_settings = false;
 
@@ -922,14 +943,15 @@ int main(int argc, char** argv) {
     }
 #endif
 
-    if (disc_path.empty() && !self_demo) {
+    if ((disc_path.empty() || play_flag) && !self_demo) {
 #ifdef _WIN32
         if (!headless) {
             settings = launcher::load_settings(launcher::settings_path());
+            launcher::use_disc(settings, disc_path, sbi_path);
             std::error_code ec;
             const bool disc_ok = !settings.disc.empty() && std::filesystem::exists(settings.disc, ec);
             const bool shift   = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-            if (settings.show_launcher || shift || !disc_ok) {
+            if ((settings.show_launcher && !play_flag) || shift || !disc_ok) {
                 host_log("Opening the settings window");
                 if (!launcher::run_settings_window(settings)) {
                     host_log("Settings window closed, game not started");
@@ -946,7 +968,8 @@ int main(int argc, char** argv) {
             std::cout << "Usage:\n"
                       << "  vs_host --disc <VagrantStory.cue|.bin|.iso> [--sbi subchannel.sbi] [--headless] [--no-aot] [--cycles N] [--dump-vram vram.ppm]\n"
                       << "  vs_host --self-demo [--headless] [--dump-vram demo.ppm]\n"
-                      << "  vs_host            (settings window; choices are saved to VagrantStory.ini)\n";
+                      << "  vs_host            (settings window; choices are saved to VagrantStory.ini)\n"
+                      << "  vs_host --play [--disc=FILE] [--sbi=FILE]   (saved settings, no settings window)\n";
             return 1;
         }
     }
@@ -1035,7 +1058,7 @@ int main(int argc, char** argv) {
     if (texdump_dir.empty() && use_settings && settings.texture_dump) texdump_dir = launcher::texture_pack_dir() / "_dokum";
     if (!texpack_dir.empty()) {
         const std::size_t n = texrep.scan(texpack_dir);
-        std::printf("[vs_host] Texture pack: %zu replacement textures (%s)\n", n, texpack_dir.string().c_str());
+        std::printf("[vs_host] Texture pack: %zu replacement textures (%s)\n", n, path_text(texpack_dir).c_str());
         if (n) host_log("Texture pack: %zu replacement textures", n);
     }
     if (!texdump_dir.empty()) texrep.set_dump_dir(texdump_dir);
@@ -1070,7 +1093,7 @@ int main(int argc, char** argv) {
         }
         if (disc.subq_override_count() > 0) {
             std::printf("[vs_host] Subchannel data loaded: %s (%zu sectors)\n",
-                        disc.sbi_path().string().c_str(), disc.subq_override_count());
+                        path_text(disc.sbi_path()).c_str(), disc.subq_override_count());
         } else if (disc.volume_id() == "SLES-02754") {
             std::printf("[vs_host] WARNING: this PAL disc is LibCrypt protected; without the disc's .sbi subchannel file\n"
                         "          the game stays on 'NOW LOADING' after New Game. Put the .sbi next to the .cue\n"
@@ -1091,7 +1114,7 @@ int main(int argc, char** argv) {
                                                                        : launcher::default_memcard_path();
         }
         if (rt.attach_memory_card(0, memcard_path, &err)) {
-            std::printf("[vs_host] Memory card 1: %s (%u blocks used)\n", memcard_path.string().c_str(),
+            std::printf("[vs_host] Memory card 1: %s (%u blocks used)\n", path_text(memcard_path).c_str(),
                         rt.memory_card(0).used_blocks());
         } else {
             std::fprintf(stderr, "[WARNING] Could not open the memory card, saving will not work: %s\n", err.c_str());
@@ -1281,7 +1304,7 @@ int main(int argc, char** argv) {
                 out.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
                 out.write(reinterpret_cast<const char*>(wav_all.data()), static_cast<std::streamsize>(bytes));
                 std::printf("[vs_host] Sound of the whole run (%.1f s) written as WAV: %s\n", wav_all.size() / 2.0 / 44100.0,
-                            dump_wav_path.string().c_str());
+                            path_text(dump_wav_path).c_str());
                 dump_wav_path.clear();
             }
         }
@@ -1289,21 +1312,21 @@ int main(int argc, char** argv) {
         rt.gpu().flush_hr();
         if (!dump_ppm_path.empty()) {
             rt.gpu().dump_ppm(dump_ppm_path, !self_demo);
-            std::printf("[vs_host] VRAM picture written: %s\n", dump_ppm_path.string().c_str());
+            std::printf("[vs_host] VRAM picture written: %s\n", path_text(dump_ppm_path).c_str());
         }
         if (!dump_disp_path.empty()) {
             rt.gpu().dump_ppm(dump_disp_path, false);
-            std::printf("[vs_host] Display picture written: %s\n", dump_disp_path.string().c_str());
+            std::printf("[vs_host] Display picture written: %s\n", path_text(dump_disp_path).c_str());
         }
         if (!dump_ram_path.empty()) {
             const auto ram = rt.ram_span();
             std::ofstream out(dump_ram_path, std::ios::binary);
             out.write(reinterpret_cast<const char*>(ram.data()), static_cast<std::streamsize>(ram.size()));
-            std::printf("[vs_host] PS1 RAM (%zu B) written: %s\n", ram.size(), dump_ram_path.string().c_str());
+            std::printf("[vs_host] PS1 RAM (%zu B) written: %s\n", ram.size(), path_text(dump_ram_path).c_str());
         }
         if (!dump_wav_path.empty()) {
             rt.spu().dump_wav(dump_wav_path);
-            std::printf("[vs_host] SPU 44.1 kHz stereo WAV written: %s\n", dump_wav_path.string().c_str());
+            std::printf("[vs_host] SPU 44.1 kHz stereo WAV written: %s\n", path_text(dump_wav_path).c_str());
         }
         return 0;
     }
@@ -1403,7 +1426,7 @@ int main(int argc, char** argv) {
         audio.set_volume(static_cast<u32>(settings.volume));
         host_state.show_stats = settings.show_fps;
         host_state.show_timer = settings.show_timer;
-        if (settings.fullscreen) {
+        if (settings.fullscreen || launcher::started_from_big_picture()) {
             host_state.toggle_fullscreen(hwnd);
             host_log("Fullscreen");
         }
@@ -1516,7 +1539,7 @@ int main(int argc, char** argv) {
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         out.write(reinterpret_cast<const char*>(st.data()), static_cast<std::streamsize>(st.size()));
         const bool ok = static_cast<bool>(out);
-        host_log("State %s: %s (%zu bytes)", path.filename().string().c_str(), ok ? "saved" : "NOT SAVED", st.size());
+        host_log("State %s: %s (%zu bytes)", path_text(path.filename()).c_str(), ok ? "saved" : "NOT SAVED", st.size());
         if (ok) {
             // A small picture of the moment (half the native picture) for the F6 slot notice
             std::vector<u32> full, half;
@@ -1551,7 +1574,7 @@ int main(int argc, char** argv) {
         }
         std::vector<u8> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         const bool ok = rt.load_state(std::move(data), ctx);
-        host_log("State %s: %s", path.filename().string().c_str(), ok ? "loaded" : "NOT LOADED (damaged or from an older version)");
+        host_log("State %s: %s", path_text(path.filename()).c_str(), ok ? "loaded" : "NOT LOADED (damaged or from an older version)");
         host_state.show_notice(hwnd, what + (ok ? txt(" loaded", " yüklendi") : txt(" could not be loaded", " yüklenemedi")));
         return ok;
     };
@@ -1918,8 +1941,8 @@ int main(int argc, char** argv) {
             }
             if (!shot.empty()) {
                 const bool ok = d3d.screenshot_ok();
-                host_log("Screenshot %s: %s", shot.filename().string().c_str(), ok ? "saved" : "NOT SAVED");
-                host_state.show_notice(hwnd, ok ? txt("Screenshot saved: ", "Ekran görüntüsü kaydedildi: ") + shot.filename().string()
+                host_log("Screenshot %s: %s", path_text(shot.filename()).c_str(), ok ? "saved" : "NOT SAVED");
+                host_state.show_notice(hwnd, ok ? txt("Screenshot saved: ", "Ekran görüntüsü kaydedildi: ") + path_text(shot.filename())
                                                 : std::string(txt("Screenshot could not be saved", "Ekran görüntüsü kaydedilemedi")));
             }
             if (dump_now) {

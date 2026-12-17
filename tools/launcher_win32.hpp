@@ -112,6 +112,11 @@ void apply_preset(GameSettings& s, Preset p);
 // Also switches the program's language to the "language" setting
 [[nodiscard]] GameSettings load_settings(const std::filesystem::path& ini);
 void save_settings(const std::filesystem::path& ini, const GameSettings& s);
+// Disc and .sbi given on the command line, over the saved ones (an empty path = not given). Another
+// disc drops the saved .sbi: it belongs to the old one (one next to the new disc is found by itself).
+void use_disc(GameSettings& s, const std::filesystem::path& disc, const std::filesystem::path& sbi);
+// Started from RecompLauncher's full-screen (Big Picture) mode: the game opens full screen too
+[[nodiscard]] bool started_from_big_picture();
 
 // Shows the settings window. Returns true when the player pressed Play (settings are saved),
 // false when the window was closed or Quit was pressed.

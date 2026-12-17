@@ -211,6 +211,18 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
 Terminalden başlatılırsa `VagrantStory.exe` günlüğü o terminale yazar. Geliştirme ve hata ayıklama
 seçenekleri için konsol sürümü `build/vs_host.exe` kullanılır.
 
+### RecompLauncher
+
+Sürümlerin içinde bir `recomplauncher.json` bulunur; böylece [RecompLauncher](https://recomplauncher.com)
+oyunu kendisi kurar: disk imajınızı sorar, Vagrant Story olduğunu denetler, portun ayarlarını oyunun
+sayfasında gösterir ve `saves` klasörünü yedekler. Avrupa diski için `.sbi` dosyasını da alır (dosya
+`.cue`'nun yanında aynı adla duruyorsa gerekmez). Ayarlar aynı `VagrantStory.ini` dosyasıdır; Linux'ta
+launcher'ın kopyası ini ve kayıtları `~/.local/share/VagrantStory` yerine kendi klasöründe tutar (oradaki eski kayıtlar bir kez kopyalanır).
+Launcher'ın kolay kurulumunu atlarsanız her zamanki gibi portun kendi ayarlar penceresi açılır.
+
+Başka launcher'lar ve kısayollar da oyunu aynı şekilde başlatabilir:
+`VagrantStory.exe --play --disc="yol\oyun.cue"` kayıtlı ayarlarla hemen başlatır (`--disc` yoksa kayıtlı
+diskle). `--sbi=DOSYA` isteğe bağlıdır; Shift yine ayarlar penceresini açar.
 ## Linux, Steam Deck ve Android
 
 Linux ve Android sürümü aynı oyun çekirdeğini SDL3 ile çalıştırır (`tools/sdl_host.cpp`): pencere,

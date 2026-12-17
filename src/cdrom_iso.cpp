@@ -60,7 +60,7 @@ std::string normalize_iso_path(std::string_view raw) {
 std::filesystem::path DiscImage::resolve_cue_to_bin(const std::filesystem::path& cue_path, std::string* err_out) {
     std::ifstream cue(cue_path);
     if (!cue.is_open()) {
-        if (err_out) *err_out = txt("Could not open the CUE file: ", "CUE dosyası açılamadı: ") + cue_path.string();
+        if (err_out) *err_out = txt("Could not open the CUE file: ", "CUE dosyası açılamadı: ") + path_text(cue_path);
         return {};
     }
 
@@ -86,7 +86,7 @@ std::filesystem::path DiscImage::resolve_cue_to_bin(const std::filesystem::path&
                 if (std::filesystem::exists(candidate)) {
                     return candidate;
                 }
-                if (err_out) *err_out = txt("The BIN file named in the CUE was not found: ", "CUE içindeki BIN dosyası bulunamadı: ") + candidate.string();
+                if (err_out) *err_out = txt("The BIN file named in the CUE was not found: ", "CUE içindeki BIN dosyası bulunamadı: ") + path_text(candidate);
                 return {};
             }
         }
@@ -104,7 +104,7 @@ bool DiscImage::open(const std::filesystem::path& path, std::string* err_out) {
     sbi_path_.clear();
     track_pregap_offset_ = 0;
 
-    std::string ext = path.extension().string();
+    std::string ext = path_text(path.extension());
     std::transform(ext.begin(), ext.end(), ext.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
@@ -119,7 +119,7 @@ bool DiscImage::open(const std::filesystem::path& path, std::string* err_out) {
 
     stream_.open(bin_path_, std::ios::binary | std::ios::ate);
     if (!stream_.is_open()) {
-        if (err_out) *err_out = txt("Could not open the disc image: ", "Disk imajı açılamadı: ") + bin_path_.string();
+        if (err_out) *err_out = txt("Could not open the disc image: ", "Disk imajı açılamadı: ") + path_text(bin_path_);
         return false;
     }
 
@@ -175,12 +175,12 @@ u32 bcd_msf_to_lba(const u8* msf) noexcept {
 bool DiscImage::load_sbi(const std::filesystem::path& path, std::string* err_out) {
     std::ifstream in(path, std::ios::binary);
     if (!in.is_open()) {
-        if (err_out) *err_out = txt("Could not open the SBI file: ", "SBI dosyası açılamadı: ") + path.string();
+        if (err_out) *err_out = txt("Could not open the SBI file: ", "SBI dosyası açılamadı: ") + path_text(path);
         return false;
     }
     const std::vector<u8> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (data.size() < 4 || std::memcmp(data.data(), "SBI\0", 4) != 0) {
-        if (err_out) *err_out = "Gecersiz SBI imzasi ('SBI\\0' bekleniyordu): " + path.string();
+        if (err_out) *err_out = "Gecersiz SBI imzasi ('SBI\\0' bekleniyordu): " + path_text(path);
         return false;
     }
 
@@ -193,7 +193,7 @@ bool DiscImage::load_sbi(const std::filesystem::path& path, std::string* err_out
         const u8  type = data[pos + 3];
         const std::size_t len = (type == 1u) ? 10u : (type == 2u || type == 3u) ? 3u : 0u;
         if (len == 0 || pos + 4 + len > data.size()) {
-            if (err_out) *err_out = "Bozuk SBI kaydi (konum " + std::to_string(pos) + "): " + path.string();
+            if (err_out) *err_out = "Bozuk SBI kaydi (konum " + std::to_string(pos) + "): " + path_text(path);
             return false;
         }
         auto q = parsed.contains(lba) ? parsed[lba] : regular_subchannel_q(lba);

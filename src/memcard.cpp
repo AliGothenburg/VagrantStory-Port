@@ -69,7 +69,7 @@ bool MemoryCard::open(const std::filesystem::path& path, std::string* err) {
             header_.assign(buf.begin(), buf.begin() + 64);
             data_.assign(buf.begin() + 64, buf.end());
         } else {
-            if (err) *err = txt("The memory card file is not 128 KB: ", "Hafıza kartı dosyası 128 KB değil: ") + path.string();
+            if (err) *err = txt("The memory card file is not 128 KB: ", "Hafıza kartı dosyası 128 KB değil: ") + path_text(path);
             return false;
         }
         dirty_ = false;
@@ -96,14 +96,14 @@ bool MemoryCard::flush(std::string* err) {
         if (!header_.empty()) out.write(reinterpret_cast<const char*>(header_.data()), static_cast<std::streamsize>(header_.size()));
         out.write(reinterpret_cast<const char*>(data_.data()), static_cast<std::streamsize>(data_.size()));
         if (!out.good()) {
-            if (err) *err = txt("Could not write the memory card: ", "Hafıza kartı yazılamadı: ") + tmp.string();
+            if (err) *err = txt("Could not write the memory card: ", "Hafıza kartı yazılamadı: ") + path_text(tmp);
             return false;
         }
     }
     std::error_code ec;
     std::filesystem::rename(tmp, path_, ec);
     if (ec) {
-        if (err) *err = txt("Could not save the memory card: ", "Hafıza kartı kaydedilemedi: ") + path_.string() + " (" + ec.message() + ")";
+        if (err) *err = txt("Could not save the memory card: ", "Hafıza kartı kaydedilemedi: ") + path_text(path_) + " (" + ec.message() + ")";
         return false;
     }
     dirty_ = false;
@@ -302,11 +302,11 @@ bool MemoryCard::import_save(const std::filesystem::path& file, std::string* err
     const std::vector<u8> buf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     // .mcs: the directory frame of the save's first block, then its blocks
     if (buf.size() < SECTOR_SIZE + BLOCK_SIZE || (buf.size() - SECTOR_SIZE) % BLOCK_SIZE != 0 || buf[0] != STATE_FIRST) {
-        return fail(txt("Not a single-save file (.mcs): ", "Tekil kayıt dosyası (.mcs) değil: ") + file.filename().string());
+        return fail(txt("Not a single-save file (.mcs): ", "Tekil kayıt dosyası (.mcs) değil: ") + path_text(file.filename()));
     }
     const u32 blocks = static_cast<u32>((buf.size() - SECTOR_SIZE) / BLOCK_SIZE);
     const std::string name = frame_name(buf.data());
-    if (name.empty() || blocks > BLOCK_COUNT) return fail(txt("The save file is damaged: ", "Kayıt dosyası bozuk: ") + file.filename().string());
+    if (name.empty() || blocks > BLOCK_COUNT) return fail(txt("The save file is damaged: ", "Kayıt dosyası bozuk: ") + path_text(file.filename()));
     FileInfo existing;
     if (find_file(name, 1, existing) && existing.name == name) {
         return fail(txt("This save is already on the card: ", "Bu kayıt kartta zaten var: ") + name);

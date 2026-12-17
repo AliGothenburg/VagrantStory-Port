@@ -1,0 +1,898 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Vagrant Story",
+  "repo": "AliGothenburg/VagrantStory-Port",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Vagrant Story disc image: Europe (SLES-02754), USA (SLUS-01040) or Japan (SLPS-02377). Pick the .cue file with its .bin beside it, or a .bin or .iso.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "cue",
+            "bin",
+            "iso"
+          ]
+        }
+      ],
+      "check": {
+        "ids": [
+          "SLES-02754",
+          "SLUS-01040",
+          "SLPS-02377"
+        ]
+      },
+      "dumps": [
+        {
+          "name": "Europe",
+          "size": 750643152,
+          "crc32": "709c49d2"
+        },
+        {
+          "name": "USA",
+          "size": 750643152,
+          "crc32": "eb695a2e"
+        }
+      ]
+    },
+    {
+      "id": "sbi",
+      "label": "European disc only: its .sbi file. Without it the game stops after New Game. Not needed if it's beside the .cue with the same name.",
+      "role": "update",
+      "optional": true,
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "sbi"
+          ]
+        }
+      ]
+    }
+  ],
+  "start": {
+    "program": [
+      "VagrantStory.exe",
+      "VagrantStory"
+    ],
+    "args": [
+      "--play",
+      "--disc={input:game}",
+      "--sbi={input:sbi}"
+    ]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{install}/VagrantStory.ini"
+        }
+      ],
+      "new": {
+        "show_launcher": "1"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "help": "What the game draws at. 1x is the PS1's own 320x240; 5x suits 1080p screens. Drawn by the processor, it stops at 6x.",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "1x (original)",
+          "set": {
+            "internal_scale": "1"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "internal_scale": "2"
+          }
+        },
+        {
+          "label": "3x",
+          "set": {
+            "internal_scale": "3"
+          }
+        },
+        {
+          "label": "4x",
+          "set": {
+            "internal_scale": "4"
+          }
+        },
+        {
+          "label": "5x",
+          "set": {
+            "internal_scale": "5"
+          }
+        },
+        {
+          "label": "6x",
+          "set": {
+            "internal_scale": "6"
+          }
+        },
+        {
+          "label": "7x",
+          "set": {
+            "internal_scale": "7"
+          }
+        },
+        {
+          "label": "8x",
+          "set": {
+            "internal_scale": "8"
+          }
+        }
+      ],
+      "defaults": {
+        "internal_scale": "2"
+      }
+    },
+    {
+      "id": "texture-filter",
+      "label": "3D Texture Filter",
+      "help": "Smooths textures in the 3D scene. Needs 2x resolution or more.",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "texture_filter": "0"
+          }
+        },
+        {
+          "label": "Smooth",
+          "set": {
+            "texture_filter": "1"
+          }
+        },
+        {
+          "label": "Sharp Smooth",
+          "set": {
+            "texture_filter": "2"
+          }
+        }
+      ],
+      "defaults": {
+        "texture_filter": "0"
+      }
+    },
+    {
+      "id": "precision",
+      "label": "Vertex Precision",
+      "help": "Stops models wobbling and textures bending. Needs 2x resolution or more.",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "Original",
+          "set": {
+            "pgxp": "0"
+          }
+        },
+        {
+          "label": "No Wobble",
+          "set": {
+            "pgxp": "1"
+          }
+        },
+        {
+          "label": "No Wobble, Straight Textures",
+          "set": {
+            "pgxp": "2"
+          }
+        }
+      ],
+      "defaults": {
+        "pgxp": "2"
+      }
+    },
+    {
+      "id": "interpolation",
+      "label": "Smooth Motion",
+      "help": "Adds in-between pictures, so 25 or 30 fps looks twice as smooth. The game's own speed stays the same. Windows only.",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "frame_interp": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "frame_interp": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "frame_interp": "0"
+      },
+      "when": {
+        "renderer": "0"
+      }
+    },
+    {
+      "id": "rim-light",
+      "label": "Character Rim Light",
+      "help": "The bright edge on characters in cutscenes and menus.",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "Soft",
+          "set": {
+            "rim_light": "0"
+          }
+        },
+        {
+          "label": "Sharp",
+          "set": {
+            "rim_light": "1"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "rim_light": "2"
+          }
+        }
+      ],
+      "defaults": {
+        "rim_light": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "renderer",
+      "label": "Drawn By",
+      "help": "What draws the high resolution picture. Windows only.",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "Graphics Card",
+          "set": {
+            "renderer": "0"
+          }
+        },
+        {
+          "label": "Processor",
+          "set": {
+            "renderer": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "renderer": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "texture-pack",
+      "label": "Texture Pack",
+      "help": "Uses replacement textures from the \"dokular\" folder, if there are any.",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "texture_pack": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "texture_pack": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "texture_pack": "1"
+      },
+      "advanced": true
+    },
+    {
+      "id": "fullscreen",
+      "label": "Window Mode",
+      "help": "Alt+Enter or F11 switches it in the game.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Window",
+          "set": {
+            "fullscreen": "0"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "fullscreen": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "fullscreen": "0"
+      }
+    },
+    {
+      "id": "window-size",
+      "label": "Window Size",
+      "help": "The window's height. Its width follows the aspect ratio.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "480p",
+          "set": {
+            "window_height": "480"
+          }
+        },
+        {
+          "label": "720p",
+          "set": {
+            "window_height": "720"
+          }
+        },
+        {
+          "label": "960p",
+          "set": {
+            "window_height": "960"
+          }
+        },
+        {
+          "label": "1080p",
+          "set": {
+            "window_height": "1080"
+          }
+        },
+        {
+          "label": "1200p",
+          "set": {
+            "window_height": "1200"
+          }
+        },
+        {
+          "label": "1440p",
+          "set": {
+            "window_height": "1440"
+          }
+        },
+        {
+          "label": "4K (2160p)",
+          "set": {
+            "window_height": "2160"
+          }
+        }
+      ],
+      "defaults": {
+        "window_height": "720"
+      },
+      "when": {
+        "fullscreen": "0"
+      }
+    },
+    {
+      "id": "aspect",
+      "label": "Aspect Ratio",
+      "help": "The shape of the picture. 4:3 is the original.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "4:3",
+          "set": {
+            "aspect_ratio": "4:3"
+          }
+        },
+        {
+          "label": "10:7",
+          "set": {
+            "aspect_ratio": "10:7"
+          }
+        },
+        {
+          "label": "3:2",
+          "set": {
+            "aspect_ratio": "3:2"
+          }
+        },
+        {
+          "label": "16:10",
+          "set": {
+            "aspect_ratio": "16:10"
+          }
+        },
+        {
+          "label": "16:9",
+          "set": {
+            "aspect_ratio": "16:9"
+          }
+        },
+        {
+          "label": "21:9",
+          "set": {
+            "aspect_ratio": "21:9"
+          }
+        },
+        {
+          "label": "32:9",
+          "set": {
+            "aspect_ratio": "32:9"
+          }
+        },
+        {
+          "label": "Fill the Window",
+          "set": {
+            "aspect_ratio": "Fill"
+          }
+        }
+      ],
+      "defaults": {
+        "aspect_ratio": "4:3"
+      }
+    },
+    {
+      "id": "widescreen",
+      "label": "Wider 3D View",
+      "help": "Shows more of the scene at the sides on wide ratios instead of stretching it.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "widescreen": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "widescreen": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "widescreen": "0"
+      }
+    },
+    {
+      "id": "filter",
+      "label": "Screen Filter",
+      "help": "How the picture is scaled to your screen. CRT Scanlines is Windows only.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Sharp Pixels",
+          "set": {
+            "filter": "0"
+          }
+        },
+        {
+          "label": "Smooth",
+          "set": {
+            "filter": "1"
+          }
+        },
+        {
+          "label": "CRT Scanlines",
+          "set": {
+            "filter": "2"
+          }
+        }
+      ],
+      "defaults": {
+        "filter": "0"
+      }
+    },
+    {
+      "id": "color-filter",
+      "label": "Colour Blindness Filter",
+      "help": "Moves colour differences you can't see into colours you can.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "color_filter": "0"
+          }
+        },
+        {
+          "label": "Protanopia",
+          "set": {
+            "color_filter": "1"
+          }
+        },
+        {
+          "label": "Deuteranopia",
+          "set": {
+            "color_filter": "2"
+          }
+        },
+        {
+          "label": "Tritanopia",
+          "set": {
+            "color_filter": "3"
+          }
+        }
+      ],
+      "defaults": {
+        "color_filter": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "free-camera",
+      "label": "Free Camera",
+      "help": "The right stick turns the camera.",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "free_camera": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "free_camera": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "free_camera": "1"
+      }
+    },
+    {
+      "id": "analog-walk",
+      "label": "Walk in Any Direction",
+      "help": "The left stick walks at any angle, not only in eight directions.",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "analog_walk": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "analog_walk": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "analog_walk": "1"
+      }
+    },
+    {
+      "id": "rumble",
+      "label": "Vibration",
+      "help": "The game's own DualShock vibration.",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "rumble": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "rumble": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "rumble": "1"
+      }
+    },
+    {
+      "id": "rumble-strength",
+      "label": "Vibration Strength",
+      "help": "How strong the vibration is.",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "25%",
+          "set": {
+            "rumble_strength": "25"
+          }
+        },
+        {
+          "label": "50%",
+          "set": {
+            "rumble_strength": "50"
+          }
+        },
+        {
+          "label": "75%",
+          "set": {
+            "rumble_strength": "75"
+          }
+        },
+        {
+          "label": "100%",
+          "set": {
+            "rumble_strength": "100"
+          }
+        }
+      ],
+      "defaults": {
+        "rumble_strength": "100"
+      },
+      "advanced": true,
+      "when": {
+        "rumble": "1"
+      }
+    },
+    {
+      "id": "runahead",
+      "label": "Input Lag Reduction",
+      "help": "Runs the game ahead to answer the buttons sooner. Needs a faster processor.",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "runahead": "0"
+          }
+        },
+        {
+          "label": "1 Frame",
+          "set": {
+            "runahead": "1"
+          }
+        },
+        {
+          "label": "2 Frames",
+          "set": {
+            "runahead": "2"
+          }
+        },
+        {
+          "label": "3 Frames",
+          "set": {
+            "runahead": "3"
+          }
+        }
+      ],
+      "defaults": {
+        "runahead": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "group": "Sound",
+      "slider": {
+        "key": "volume",
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "format": "%.0f"
+      },
+      "defaults": {
+        "volume": "100"
+      }
+    },
+    {
+      "id": "reverb",
+      "label": "Reverb",
+      "help": "The PS1's echo, used a lot in rooms and dungeons.",
+      "group": "Sound",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "reverb": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "reverb": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "reverb": "1"
+      },
+      "advanced": true
+    },
+    {
+      "id": "instant-text",
+      "label": "Instant Dialogue",
+      "help": "Shows dialogue at once instead of letter by letter.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "instant_text": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "instant_text": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "instant_text": "0"
+      }
+    },
+    {
+      "id": "cutscene-speed",
+      "label": "Cutscene Speed",
+      "help": "Plays cutscenes faster. Holding a button brings back the normal speed.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Normal",
+          "set": {
+            "cutscene_speed": "1"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "cutscene_speed": "2"
+          }
+        },
+        {
+          "label": "3x",
+          "set": {
+            "cutscene_speed": "3"
+          }
+        }
+      ],
+      "defaults": {
+        "cutscene_speed": "1"
+      }
+    },
+    {
+      "id": "pal60",
+      "label": "European Disc at 60 Hz",
+      "help": "Runs the European release at the US release's speed.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "pal60": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "pal60": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "pal60": "0"
+      }
+    },
+    {
+      "id": "autosave",
+      "label": "Continue Where You Left Off",
+      "help": "Saves the moment you quit and starts from it next time. Your memory card saves stay separate.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "autosave": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "autosave": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "autosave": "0"
+      }
+    },
+    {
+      "id": "rewind",
+      "label": "Rewind",
+      "help": "Hold F8 to go back up to 30 seconds. Uses about 110 MB of memory.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "rewind": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "rewind": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "rewind": "0"
+      },
+      "advanced": true
+    },
+    {
+      "id": "language",
+      "label": "Port Language",
+      "help": "The language of the port's own menus and messages, not of the game.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Same as the System",
+          "set": {
+            "language": "0"
+          }
+        },
+        {
+          "label": "English",
+          "set": {
+            "language": "1"
+          }
+        },
+        {
+          "label": "Türkçe",
+          "set": {
+            "language": "2"
+          }
+        }
+      ],
+      "defaults": {
+        "language": "0"
+      },
+      "advanced": true
+    }
+  ],
+  "saves": [
+    "{install}/saves"
+  ],
+  "folders": {
+    "saves": [
+      {
+        "path": "{install}/saves"
+      }
+    ],
+    "screenshots": [
+      {
+        "path": "{install}/screenshots"
+      }
+    ],
+    "textures": [
+      {
+        "path": "{install}/dokular"
+      }
+    ]
+  },
+  "exit_codes": {
+    "1": "The game couldn't start. VagrantStory.log in the game's folder says why; if it's the disc image, pick it again on the game's page."
+  },
+  "system": {
+    "windows": {
+      "version": "10",
+      "graphics": {
+        "d3d11": "10_0"
+      }
+    },
+    "linux": {
+      "glibc": "2.38"
+    }
+  }
+}

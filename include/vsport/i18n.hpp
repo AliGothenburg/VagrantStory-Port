@@ -6,6 +6,9 @@
 
 #include "vsport/types.hpp"
 
+#include <filesystem>
+#include <string>
+
 namespace vsport {
 
 enum class Language : u8 { English, Turkish };
@@ -24,6 +27,13 @@ void set_language(Language lang) noexcept;
 }
 [[nodiscard]] inline const wchar_t* txt(const wchar_t* en, const wchar_t* tr) noexcept {
     return language() == Language::Turkish ? tr : en;
+}
+
+// A path as UTF-8 text for messages and logs. path::string() uses the system code page on Windows
+// and throws when the path has a letter that page lacks.
+[[nodiscard]] inline std::string path_text(const std::filesystem::path& p) {
+    const auto u8 = p.u8string();
+    return {reinterpret_cast<const char*>(u8.data()), u8.size()};
 }
 
 } // namespace vsport

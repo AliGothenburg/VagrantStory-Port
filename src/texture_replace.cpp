@@ -1,5 +1,6 @@
 // Texture replacement packs (see texture_replace.hpp): key index, lazy PNG loading, texture dumps.
 #include "vsport/texture_replace.hpp"
+#include "vsport/i18n.hpp"
 
 #include <cctype>
 #include <cstdio>
@@ -163,12 +164,12 @@ std::size_t TextureReplacer::scan(const std::filesystem::path& dir) {
             if (p.filename().u8string().rfind(u8"_", 0) == 0) it.disable_recursion_pending();
             continue;
         }
-        std::string ext = p.extension().string();
+        std::string ext = path_text(p.extension());
         for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         if (ext != ".png") continue;
         u64 up = 0, pal = 0;
         u32 depth = 0;
-        if (parse_key_name(p.stem().string(), up, pal, depth)) index_[key(up, pal, depth)] = p;
+        if (parse_key_name(path_text(p.stem()), up, pal, depth)) index_[key(up, pal, depth)] = p;
     }
     return index_.size();
 }
@@ -183,7 +184,7 @@ void TextureReplacer::set_dump_dir(const std::filesystem::path& dir) {
     for (auto it = std::filesystem::directory_iterator(dir, ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
         u64 up = 0, pal = 0;
         u32 depth = 0;
-        if (parse_key_name(it->path().stem().string(), up, pal, depth)) seen_.insert(key(up, pal, depth));
+        if (parse_key_name(path_text(it->path().stem()), up, pal, depth)) seen_.insert(key(up, pal, depth));
     }
 }
 
