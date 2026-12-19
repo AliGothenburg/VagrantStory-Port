@@ -35,6 +35,7 @@ void PsxGpu::serialize(StateIO& io) {
     io.pod(expected_words_);
     io.pod(mode_);
     io.pod(in_polyline_);
+    if (!io.saving()) poly_valid_ = false; // Its last point is not saved: drawing resumes from the next one
     io.pod(xfer_x_); io.pod(xfer_y_); io.pod(xfer_w_); io.pod(xfer_h_); io.pod(xfer_cx_); io.pod(xfer_cy_);
     io.pod(gpuread_latch_);
     {

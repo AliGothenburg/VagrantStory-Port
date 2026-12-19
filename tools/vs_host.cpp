@@ -589,6 +589,7 @@ int main(int argc, char** argv) {
     float widen_aspect = 0.0f; // --widen A (0 = off)
     int rim_mode = -1;         // --rim N (-1 = from settings / default)
     bool perf = false;         // --perf
+    std::filesystem::path frame_times_path; // --frame-times FILE: when each vblank was shown (pacing diagnostics)
     int gpu_hr = -1;           // --gpu-hr (1) / --cpu-hr (0); -1 = from settings (window) or CPU (headless)
     std::filesystem::path cheats_path; // --cheats FILE
     std::filesystem::path save_state_path, load_state_path; // --save-state FILE N / --load-state FILE
@@ -835,6 +836,8 @@ int main(int argc, char** argv) {
             rumble_flag = std::atoi(argv[++i]) != 0 ? 1 : 0;
         } else if (arg == "--cpu-hr") {
             gpu_hr = 0; // Draw the upscaled picture on the processor (software)
+        } else if (arg == "--frame-times" && i + 1 < argc) {
+            frame_times_path = path_arg(++i, 0);
         } else if (arg == "--perf") {
             perf = true; // Headless: print speed every 250 frames
         } else if (arg == "--pgxp" && i + 1 < argc) {
@@ -1402,7 +1405,7 @@ int main(int argc, char** argv) {
             }
             std::printf("[vs_host] Direct3D 11 aktif (%s) - Shader: %s\n",
                         d3d.adapter_name().c_str(), d3d.shader_mode_name());
-            host_log("Direct3D 11: %s, upscaled picture %s", d3d.adapter_name().c_str(),
+            host_log("Direct3D 11: %s (presents: %s), upscaled picture %s", d3d.adapter_name().c_str(), d3d.present_mode(),
                      rt.gpu().hr_backend() && rt.gpu().hr_backend()->gpu_picture_view() ? "on the graphics card" : "on the processor");
         } else {
             std::printf("[vs_host] D3D11 failed to start (%s), falling back to GDI.\n", d3d_err.c_str());
@@ -1439,6 +1442,7 @@ int main(int argc, char** argv) {
     host_state.update_window_title(hwnd);
 
     std::vector<u32> frame_bgra;
+    std::vector<std::array<long long, 2>> frame_times; // --frame-times
     MSG msg{};
     bool running = true;
 
@@ -2002,7 +2006,15 @@ int main(int argc, char** argv) {
                 ReleaseDC(hwnd, hdc);
             }
         }
+        LARGE_INTEGER ft_work{};
+        if (!frame_times_path.empty()) QueryPerformanceCounter(&ft_work);
         if (!no_throttle) throttle_frame();
+        if (!frame_times_path.empty()) {
+            // Pacing diagnostics: per vblank, when its work was done and when its wait ended (us)
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            frame_times.push_back({ft_work.QuadPart * 1000000 / qpc_freq.QuadPart, now.QuadPart * 1000000 / qpc_freq.QuadPart});
+        }
         {
             // Game log: real speed every 10 s (emulated vblanks per real second against the target),
             // so "the game runs too fast" can be told apart from a smoother picture
@@ -2191,6 +2203,11 @@ int main(int argc, char** argv) {
         }
     }
     timeEndPeriod(1);
+    if (!frame_times_path.empty()) {
+        std::ofstream ft(frame_times_path, std::ios::binary);
+        ft << "work_done_us,shown_us\n";
+        for (const auto& f : frame_times) ft << f[0] << "," << f[1] << "\n";
+    }
     if (use_settings) {
         // Keep in-game changes (F4 filter, F3 16:9, M mute) for the next start
         if (d3d.is_initialized()) settings.filter = static_cast<int>(d3d.shader_mode());

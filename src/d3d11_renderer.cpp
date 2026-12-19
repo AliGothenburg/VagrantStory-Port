@@ -6,7 +6,7 @@
 #ifdef _WIN32
 #include <d3d11.h>
 #include <d3dcompiler.h>
-#include <dxgi.h>
+#include <dxgi1_5.h>
 #include <wrl/client.h>
 #endif
 
@@ -209,6 +209,8 @@ struct D3D11Renderer::Impl {
     ComPtr<ID3D11Device>           device;
     ComPtr<ID3D11DeviceContext>    context;
     ComPtr<IDXGISwapChain>         swapchain;
+    UINT sc_flags = 0;            // Swap chain flags (kept for ResizeBuffers)
+    bool tearing  = false;        // Presents without vsync may tear: variable refresh (G-Sync / FreeSync) works
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11Texture2D>        vram_tex;
     ComPtr<ID3D11ShaderResourceView> vram_srv;
@@ -420,6 +422,20 @@ bool D3D11Renderer::initialize(HWND hwnd, u32 width, u32 height, std::string* er
     width  = std::max<u32>(1u, width);
     height = std::max<u32>(1u, height);
 
+    // Flip model (as Windows wants for games): the picture goes to the screen without an extra
+    // copy by the desktop compositor, and with tearing allowed, screens with variable refresh
+    // (G-Sync, FreeSync) show each picture when it is ready, so 50 / 60 fps keep an even pace on
+    // 120-240 Hz laptop screens. The older blt model (DISCARD) is the fallback.
+    bool tearing = false;
+    {
+        ComPtr<IDXGIFactory5> f5;
+        ComPtr<IDXGIFactory1> f1;
+        BOOL allow = FALSE;
+        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&f1))) && SUCCEEDED(f1.As(&f5)) &&
+            SUCCEEDED(f5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allow, sizeof(allow)))) {
+            tearing = allow == TRUE;
+        }
+    }
     DXGI_SWAP_CHAIN_DESC sd{};
     sd.BufferCount                        = 2;
     sd.BufferDesc.Width                   = width;
@@ -431,7 +447,8 @@ bool D3D11Renderer::initialize(HWND hwnd, u32 width, u32 height, std::string* er
     sd.OutputWindow                       = hwnd;
     sd.SampleDesc.Count                   = 1;
     sd.Windowed                           = TRUE;
-    sd.SwapEffect                         = DXGI_SWAP_EFFECT_DISCARD;
+    sd.SwapEffect                         = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    sd.Flags                              = tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
 
     const D3D_FEATURE_LEVEL levels[] = {
         D3D_FEATURE_LEVEL_11_0,
@@ -455,6 +472,16 @@ bool D3D11Renderer::initialize(HWND hwnd, u32 width, u32 height, std::string* er
             levels, 3, D3D11_SDK_VERSION, &sd,
             &impl_->swapchain, &impl_->device, &chosen, &impl_->context);
     }
+    if (FAILED(hr) && sd.SwapEffect != DXGI_SWAP_EFFECT_DISCARD) {
+        // No flip model (older system or driver): the blt model, as before
+        sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+        sd.Flags      = 0;
+        tearing       = false;
+        hr = D3D11CreateDeviceAndSwapChain(
+            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+            levels, 3, D3D11_SDK_VERSION, &sd,
+            &impl_->swapchain, &impl_->device, &chosen, &impl_->context);
+    }
     if (FAILED(hr)) {
         // Fallback to WARP high-speed SIMD software D3D11 rasterizer if headless GPU
         hr = D3D11CreateDeviceAndSwapChain(
@@ -465,6 +492,18 @@ bool D3D11Renderer::initialize(HWND hwnd, u32 width, u32 height, std::string* er
     if (FAILED(hr)) {
         if (err) *err = "D3D11CreateDeviceAndSwapChain failed.";
         return false;
+    }
+
+    impl_->sc_flags = sd.Flags;
+    present_mode_ = sd.SwapEffect == DXGI_SWAP_EFFECT_DISCARD ? "blt" : (tearing ? "flip, tearing allowed" : "flip");
+    impl_->tearing  = tearing;
+    {
+        // Alt+Enter is the game's own borderless full screen, not DXGI's exclusive mode; and at
+        // most one picture waits for the graphics card, so a slow moment is not queued up
+        ComPtr<IDXGIDevice1> dev1;
+        if (SUCCEEDED(impl_->device.As(&dev1))) dev1->SetMaximumFrameLatency(1);
+        ComPtr<IDXGIFactory1> fac;
+        if (SUCCEEDED(impl_->swapchain->GetParent(IID_PPV_ARGS(&fac)))) fac->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
     }
 
     // Query GPU adapter description
@@ -642,7 +681,7 @@ void D3D11Renderer::shutdown() {
 // Present, noticing a lost device (driver updated or reset after a hang, card removed): drawing
 // stops until the host makes a new one (device_lost())
 void D3D11Renderer::present_frame(bool vsync) {
-    const HRESULT hr = impl_->swapchain->Present(vsync ? 1u : 0u, 0u);
+    const HRESULT hr = impl_->swapchain->Present(vsync ? 1u : 0u, (!vsync && impl_->tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         device_lost_ = true;
         const HRESULT why = impl_->device ? impl_->device->GetDeviceRemovedReason() : hr;
@@ -660,7 +699,7 @@ void D3D11Renderer::resize(u32 width, u32 height) {
 
     impl_->context->OMSetRenderTargets(0, nullptr, nullptr);
     impl_->rtv.Reset();
-    if (SUCCEEDED(impl_->swapchain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0))) {
+    if (SUCCEEDED(impl_->swapchain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, impl_->sc_flags))) {
         impl_->backbuf_w = width;
         impl_->backbuf_h = height;
         impl_->create_rtv();

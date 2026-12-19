@@ -153,6 +153,9 @@ private:
     void dispatch_gp0_packet();
     void rasterize_triangle(const Vertex& v0, const Vertex& v1, const Vertex& v2,
                             bool shaded, bool textured, u16 clut_word, u16 texpage_word, bool semi_trans);
+    // Lines (GP0 40h-5Fh): the battle mode range sphere and other wireframes
+    [[nodiscard]] Vertex line_vertex(u32 color_word, u32 xy) const;
+    void draw_line(const Vertex& a, const Vertex& b, bool shaded, bool semi);
     u16 sample_texture(u8 u, u8 v, u16 clut_word, u16 texpage_word) const noexcept;
     // Upscaled drawing is queued per primitive (with the GPU state it needs, see HrPrim) and drawn
     // by the HrBackend in flush_hr()
@@ -238,6 +241,11 @@ private:
     u32 expected_words_ = 0;
     Gp0Mode mode_       = Gp0Mode::Command;
     bool in_polyline_   = false;
+    // Polyline being received: its last point and, when shaded, the colour waiting for its point.
+    // Not in save states: after a load the polyline goes on from its next point.
+    Vertex poly_last_{};
+    u32 poly_color_ = 0;
+    bool poly_shaded_ = false, poly_semi_ = false, poly_color_waiting_ = false, poly_valid_ = false;
 
     // CPU <-> VRAM transfer cursors
     u32 xfer_x_ = 0, xfer_y_ = 0;

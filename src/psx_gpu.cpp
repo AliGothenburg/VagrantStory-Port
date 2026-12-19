@@ -98,6 +98,7 @@ void PsxGpu::reset() {
     expected_words_   = 0;
     mode_             = Gp0Mode::Command;
     in_polyline_      = false;
+    poly_valid_       = false;
     stat_set(0x1C802000u); // Ready to receive cmd, VRAM->CPU ready, DMA block ready
     texpage_          = 0;
     texwin_           = 0;
@@ -157,6 +158,7 @@ void PsxGpu::write_gp1(u32 word) {
             expected_words_ = 0;
             mode_           = Gp0Mode::Command;
             in_polyline_    = false;
+            poly_valid_     = false;
             break;
         case 0x02: // Ack GPU IRQ
             stat_set(stat() & ~(1u << 24));
@@ -245,10 +247,25 @@ void PsxGpu::write_gp0(u32 word) {
     }
 
     if (in_polyline_) {
-        if ((word & 0xF000F000u) == 0x50005000u) {
+        // Each further point: its colour first when shaded, then its position. The end marker
+        // comes where the next point would start.
+        const bool point_start = !poly_shaded_ || !poly_color_waiting_;
+        if (point_start && (word & 0xF000F000u) == 0x50005000u) {
             in_polyline_ = false;
+            poly_valid_  = false;
             fifo_.clear();
+            return;
         }
+        if (poly_shaded_ && !poly_color_waiting_) {
+            poly_color_         = word;
+            poly_color_waiting_ = true;
+            return;
+        }
+        poly_color_waiting_ = false;
+        const Vertex v = line_vertex(poly_color_, word);
+        if (poly_valid_) draw_line(poly_last_, v, poly_shaded_, poly_semi_);
+        poly_last_  = v;
+        poly_valid_ = true;
         return;
     }
 
@@ -684,6 +701,7 @@ void PsxGpu::squash_flat_prims() {
             p.cx1 = clip_x1;
             p.cx2 = clip_x2;
             for (GpuVertex& v : p.v) {
+                if (p.line && v.gte) continue; // The 3D end of a line stays on what it points at
                 v.exact = true;
                 v.fx = sx(static_cast<float>(v.x));
                 v.fy = static_cast<float>(v.y);
@@ -997,8 +1015,112 @@ void PsxGpu::rasterize_triangle(const Vertex& v0, const Vertex& v1_in, const Ver
     }
 }
 
+PsxGpu::Vertex PsxGpu::line_vertex(u32 color_word, u32 xy) const {
+    Vertex v;
+    v.r = static_cast<u8>(color_word & 0xFFu);
+    v.g = static_cast<u8>((color_word >> 8) & 0xFFu);
+    v.b = static_cast<u8>((color_word >> 16) & 0xFFu);
+    v.x = sign_extend_11(xy & 0xFFFFu) + draw_off_x_;
+    v.y = sign_extend_11(xy >> 16) + draw_off_y_;
+    if (pgxp_ && hr_scale_ > 1u) {
+        v.gte = pgxp_->seen(xy, FLAT_GTE_AGE);
+        PgxpCache::Point pt;
+        if (pgxp_->lookup(xy, pt)) {
+            v.exact = true;
+            v.fx    = pt.x + static_cast<float>(draw_off_x_);
+            v.fy    = pt.y + static_cast<float>(draw_off_y_);
+            v.fz    = pt.z;
+        }
+    }
+    return v;
+}
 
+void PsxGpu::draw_line(const Vertex& a, const Vertex& b, bool shaded, bool semi) {
+    const s32 adx = std::abs(b.x - a.x), ady = std::abs(b.y - a.y);
+    if (adx >= 1024 || ady >= 512) return; // Too long for the PS1: not drawn
+    if (hr_scale_ > 1u) {
+        // Upscaled: a band one native pixel thick along the line, as two triangles, from the
+        // first pixel to the last (inclusive), so it is as thick as the original line
+        const bool x_major = adx >= ady;
+        const Vertex& s = x_major ? (a.x <= b.x ? a : b) : (a.y <= b.y ? a : b);
+        const Vertex& e = (&s == &a) ? b : a;
+        const auto moved = [](Vertex v, s32 dx, s32 dy) {
+            v.x += dx;
+            v.y += dy;
+            v.fx += static_cast<float>(dx);
+            v.fy += static_cast<float>(dy);
+            return v;
+        };
+        const Vertex c0 = s;
+        const Vertex c1 = x_major ? moved(e, 1, 0) : moved(s, 1, 0);
+        const Vertex c2 = x_major ? moved(s, 0, 1) : moved(e, 0, 1);
+        const Vertex c3 = moved(e, 1, 1);
+        HrPrim p;
+        p.shaded = shaded;
+        p.semi   = semi;
+        p.texpage = texpage_; // Blend mode
+        p.line   = true;
+        // Part of the 2D layer when an end is not from the GTE (a status screen pointer runs from
+        // the 3D model to the text): only such ends are narrowed with it (squash_flat_prims)
+        p.flat   = !(a.gte && b.gte);
+        const s32 bx1 = std::min(a.x, b.x), by1 = std::min(a.y, b.y), bx2 = std::max(a.x, b.x), by2 = std::max(a.y, b.y);
+        p.v[0] = c0; p.v[1] = c1; p.v[2] = c2;
+        hr_queue(p, bx1, by1, bx2, by2);
+        p.v[0] = c1; p.v[1] = c2; p.v[2] = c3;
+        hr_queue(p, bx1, by1, bx2, by2);
+    }
 
+    // The PS1's own line stepping (as in Mednafen / DuckStation): 32.32 fixed point, drawn from
+    // left to right, every pixel from the first point to the last
+    const Vertex* p0 = &a;
+    const Vertex* p1 = &b;
+    const s32 k = std::max(adx, ady);
+    if (p0->x >= p1->x && k > 0) std::swap(p0, p1);
+    const auto divide = [k](s64 delta) {
+        s64 d = static_cast<s64>(static_cast<u64>(delta) << 32);
+        if (d < 0) d -= k - 1;
+        if (d > 0) d += k - 1;
+        return d / k;
+    };
+    s64 sx = 0, sy = 0;
+    s32 sr = 0, sg = 0, sb = 0;
+    if (k > 0) {
+        sx = divide(p1->x - p0->x);
+        sy = divide(p1->y - p0->y);
+        if (shaded) {
+            sr = (static_cast<s32>(p1->r) - p0->r) * 4096 / k;
+            sg = (static_cast<s32>(p1->g) - p0->g) * 4096 / k;
+            sb = (static_cast<s32>(p1->b) - p0->b) * 4096 / k;
+        }
+    }
+    s64 cx = (static_cast<s64>(p0->x) * (s64{1} << 32)) + (s64{1} << 31) - 1024;
+    s64 cy = (static_cast<s64>(p0->y) * (s64{1} << 32)) + (s64{1} << 31);
+    if (sy < 0) cy -= 1024;
+    s32 cr = (p0->r << 12) | (1 << 11), cg = (p0->g << 12) | (1 << 11), cb = (p0->b << 12) | (1 << 11);
+    {
+        const s32 ix1 = std::max(std::min(a.x, b.x), clip_x1_), iy1 = std::max(std::min(a.y, b.y), clip_y1_);
+        const s32 ix2 = std::min(std::max(a.x, b.x), clip_x2_), iy2 = std::min(std::max(a.y, b.y), clip_y2_);
+        if (ix1 <= ix2 && iy1 <= iy2) invalidate_uploads(ix1, iy1, ix2, iy2);
+    }
+    const u32 abr = (texpage_ >> 5) & 3u;
+    for (s32 i = 0; i <= k; ++i) {
+        const s32 x = static_cast<s32>((cx >> 32) & 2047);
+        const s32 y = static_cast<s32>((cy >> 32) & 2047);
+        if (x >= clip_x1_ && x <= clip_x2_ && y >= clip_y1_ && y <= clip_y2_) {
+            const u8 r = shaded ? static_cast<u8>(cr >> 12) : a.r;
+            const u8 g = shaded ? static_cast<u8>(cg >> 12) : a.g;
+            const u8 bl = shaded ? static_cast<u8>(cb >> 12) : a.b;
+            const u16 out_px = semi ? blend_psx_abr(read_vram_pixel(static_cast<u32>(x), static_cast<u32>(y)), r, g, bl, abr)
+                                    : rgb888_to_555(r, g, bl);
+            plot_vram_pixel(static_cast<u32>(x), static_cast<u32>(y), out_px);
+        }
+        cx += sx;
+        cy += sy;
+        cr += sr;
+        cg += sg;
+        cb += sb;
+    }
+}
 
 void PsxGpu::dispatch_gp0_packet() {
 #ifdef VSPORT_PROFILE
@@ -1088,8 +1210,20 @@ void PsxGpu::dispatch_gp0_packet() {
     }
 
     if (op >= 0x40 && op <= 0x5F) {
-        if ((op & 0x08u) != 0) {
-            in_polyline_ = true;
+        // Lines: colour + position per point (the colour only once when not shaded)
+        const bool shaded = (op & 0x10u) != 0;
+        const bool semi   = (op & 0x02u) != 0;
+        const Vertex a = line_vertex(w0, fifo_[1]);
+        const Vertex b = line_vertex(shaded ? fifo_[2] : w0, fifo_[shaded ? 3 : 2]);
+        draw_line(a, b, shaded, semi);
+        if ((op & 0x08u) != 0) { // Polyline: more points follow, up to the end marker
+            in_polyline_        = true;
+            poly_shaded_        = shaded;
+            poly_semi_          = semi;
+            poly_color_         = w0;
+            poly_color_waiting_ = false;
+            poly_last_          = b;
+            poly_valid_         = true;
         }
         ++primitives_drawn_;
         return;
@@ -1418,7 +1552,7 @@ namespace {
 u64 interp_key(const HrPrim& p) noexcept {
     u64 h = 0xCBF29CE484222325ull;
     const auto mix = [&](u64 v) { h = (h ^ v) * 0x100000001B3ull; };
-    mix((p.is_rect ? 1u : 0u) | (p.textured ? 2u : 0u) | (p.semi ? 4u : 0u) | (p.rim ? 8u : 0u) | (p.shaded ? 16u : 0u));
+    mix((p.is_rect ? 1u : 0u) | (p.textured ? 2u : 0u) | (p.semi ? 4u : 0u) | (p.rim ? 8u : 0u) | (p.shaded ? 16u : 0u) | (p.line ? 32u : 0u));
     if (p.textured) {
         mix(p.texpage);
         mix(p.clut);
@@ -1581,10 +1715,10 @@ void PsxGpu::interp_on_swap() {
             const HrOp& op = mid[o];
             for (std::size_t i = 0; i < op.prims.size() && !op.fill; ++i) {
                 const HrPrim& q = op.prims[i];
-                if (q.is_rect) continue;
+                if (q.is_rect || q.line) continue;
                 // Only polygons of one kind share corners (a one-colour map over a textured floor
-                // must not take the floor's move)
-                const u32 kind = (q.textured ? 1u : 0u) | (q.semi ? 2u : 0u) | (q.rim ? 4u : 0u);
+                // must not take the floor's move, nor HUD text the move of the 3D floor behind it)
+                const u32 kind = (q.textured ? 1u : 0u) | (q.semi ? 2u : 0u) | (q.rim ? 4u : 0u) | (q.flat && pgxp_ ? 8u : 0u);
                 for (int v = 0; v < 3; ++v) {
                     const float x = vpos_x(q.v[v]) + static_cast<float>(rec_cur_.offs[o][i][0]);
                     const float y = vpos_y(q.v[v]) + static_cast<float>(rec_cur_.offs[o][i][1]);
@@ -1621,7 +1755,7 @@ void PsxGpu::interp_on_swap() {
                 HrPrim& q = op.prims[i];
                 ++total;
                 const u32 c0 = corner_pos;
-                if (!q.is_rect) corner_pos += 3u;
+                if (!q.is_rect && !q.line) corner_pos += 3u;
                 const u64 key = interp_key(q);
                 const auto it = index.find(key);
                 if (it == index.end()) continue;
@@ -1660,7 +1794,9 @@ void PsxGpu::interp_on_swap() {
                 // Sprites (text, gauges) stay where they are, and so do 2D polygons (menu bars, the
                 // map): moving them halfway while the sprites drawn with them stay put opened black
                 // gaps (a menu sliding in left its dark shadow sprites behind its moving bars)
-                if (q.is_rect || (q.flat && pgxp_)) continue;
+                // Lines too: their band is one pixel thick, and moving its corners apart from each
+                // other would fold it away
+                if (q.is_rect || q.line || (q.flat && pgxp_)) continue;
                 const HrPrim& a = *best->p;
                 const float dx = static_cast<float>(qox - best->ox), dy = static_cast<float>(qoy - best->oy); // Into this frame's coordinates
                 float ax[3], ay[3], mdx[3], mdy[3], maxd = 0.0f;
@@ -1701,7 +1837,7 @@ void PsxGpu::interp_on_swap() {
         for (std::size_t o = 0; o < mid.size(); ++o) {
             const HrOp& op = mid[o];
             for (std::size_t i = 0; i < op.prims.size() && !op.fill; ++i) {
-                if (op.prims[i].is_rect) continue;
+                if (op.prims[i].is_rect || op.prims[i].line) continue;
                 float sx = 0.0f, sy = 0.0f;
                 u32 found = 0;
                 for (int v = 0; v < 3; ++v) {
@@ -1731,7 +1867,7 @@ void PsxGpu::interp_on_swap() {
         for (std::size_t o = 0; o < mid.size(); ++o) {
             const HrOp& op = mid[o];
             for (std::size_t i = 0; i < op.prims.size() && !op.fill; ++i) {
-                if (op.prims[i].is_rect) continue;
+                if (op.prims[i].is_rect || op.prims[i].line) continue;
                 const s32 ox = rec_cur_.offs[o][i][0], oy = rec_cur_.offs[o][i][1];
                 for (int v = 0; v < 3; ++v) {
                     const Group& g = groups[corner_group[corner_pos + static_cast<u32>(v)]];
@@ -1752,7 +1888,7 @@ void PsxGpu::interp_on_swap() {
             for (HrOp& op : ops) {
                 for (std::size_t i = 0; i < op.prims.size() && !op.fill; ++i) {
                     HrPrim& q = op.prims[i];
-                    if (q.is_rect) continue;
+                    if (q.is_rect || q.line) continue;
                     for (int v = 0; v < 3; ++v, ++cp) {
                         GpuVertex& b = q.v[v];
                         const float fz_to = corner_fz_to[cp];

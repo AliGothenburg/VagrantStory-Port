@@ -55,6 +55,8 @@ public:
     [[nodiscard]] bool integer_scaling() const noexcept { return integer_scaling_; }
     [[nodiscard]] const char* shader_mode_name() const noexcept;
     [[nodiscard]] const std::string& adapter_name() const noexcept { return adapter_name_; }
+    // How pictures reach the screen, for the log: "flip, tearing allowed", "flip" or "blt"
+    [[nodiscard]] const char* present_mode() const noexcept { return present_mode_; }
     // ID3D11Device* of the window (opaque), to share with a graphics card HrBackend; null if not initialized
     [[nodiscard]] void* device_handle() const noexcept;
     // Diagnostics: the next present_vram() saves the finished window picture to a PPM file
@@ -89,6 +91,7 @@ private:
     void present_frame(bool vsync);
 #endif
     std::string adapter_name_;
+    const char* present_mode_ = "blt";
     std::string dump_path_;
 };
 
