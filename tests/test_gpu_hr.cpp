@@ -272,6 +272,26 @@ int main() {
         run("kenar isigi yumusak", 9u, rim, [](PsxGpu& g) { g.set_rim_light(PsxGpu::RimLight::Soft); });
     }
 
+    // Lines: single and polylines, flat and shaded, semi-transparent, over each other
+    for (const bool semi_lines : {false, true}) {
+        Rng rng{semi_lines ? 12u : 11u};
+        std::vector<u32> cmd;
+        setup(cmd, rng);
+        for (u32 n = 0; n < 200; ++n) {
+            const bool shaded = rng.range(2) == 0, poly = rng.range(3) == 0;
+            cmd.push_back(0xE1000000u | (rng.range(4) << 5)); // Blend mode
+            cmd.push_back(((0x40u | (shaded ? 0x10u : 0u) | (poly ? 0x08u : 0u) | (semi_lines ? 0x02u : 0u)) << 24) | (rng.next() & 0xFFFFFFu));
+            const u32 points = poly ? 3u + rng.range(4) : 2u;
+            for (u32 i = 0; i < points; ++i) {
+                if (shaded && i > 0) cmd.push_back(rng.next() & 0xFFFFFFu);
+                cmd.push_back(xy(static_cast<s32>(rng.range(360)) - 20, static_cast<s32>(rng.range(280)) - 20));
+            }
+            if (poly) cmd.push_back(0x55555555u);
+        }
+        const u32 d = compare(semi_lines ? "cizgiler yari saydam" : "cizgiler", warp.dev, cmd, TOL);
+        CHECK(d <= LIMIT, "lines: " << d << " pixels differ");
+    }
+
     // Perspective: every vertex gets an exact sub-pixel position and a depth
     {
         Rng rng{6u};

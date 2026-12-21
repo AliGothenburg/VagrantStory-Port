@@ -89,6 +89,7 @@ private:
     std::string lost_reason_;
 #ifdef _WIN32
     void present_frame(bool vsync);
+    void check_lost(long hr); // Notes a lost device (hr: HRESULT of a call on the swap chain)
 #endif
     std::string adapter_name_;
     const char* present_mode_ = "blt";

@@ -52,7 +52,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const char* VERSION = "0.5.4";
+constexpr const char* VERSION = "0.5.5";
 
 // ---------------------------------------------------------------------------------------------
 // Log: VagrantStory.log in the data folder, plus SDL_Log (console / Android logcat)
@@ -1594,6 +1594,21 @@ App::GameEnd App::run_game() {
             if (ra_phase > 0 && ra_phase < runahead) return;
         }
         const bool ra_show = runahead > 0 && ra_phase == runahead;
+        if ((runahead == 0 || ra_show) && !no_throttle) {
+            // The picture is ready: wait for this vblank's slot, then take the input and show it, so
+            // pictures come at even intervals however long each one took to make
+            rt.gpu().flush_hr();
+            const bool* keys = SDL_GetKeyboardState(nullptr);
+            const u64 period = 1'000'000'000ull / (rt.video_60hz() ? 60u : 50u) / (cutscene_fast ? static_cast<u64>(settings.cutscene_speed) : 1u);
+            const u64 now = SDL_GetTicksNS();
+            if (keys[SDL_SCANCODE_TAB]) {
+                next_frame = now;
+            } else {
+                next_frame += period;
+                if (now > next_frame + period * 4) next_frame = now;
+                else if (next_frame > now) SDL_DelayPrecise(next_frame - now);
+            }
+        }
         if (!ra_show) {
             if (runahead > 0) ra_real_vb = rt.vblank_count();
             const u32 vb = rt.vblank_count();
@@ -1641,18 +1656,6 @@ App::GameEnd App::run_game() {
             if (runahead > 0) return;
         }
         render(runahead > 0 ? ra_real_vb : rt.vblank_count());
-        if (!no_throttle) {
-            const bool* keys = SDL_GetKeyboardState(nullptr);
-            const u64 period = 1'000'000'000ull / (rt.video_60hz() ? 60u : 50u) / (cutscene_fast ? static_cast<u64>(settings.cutscene_speed) : 1u);
-            const u64 now = SDL_GetTicksNS();
-            if (keys[SDL_SCANCODE_TAB]) {
-                next_frame = now;
-            } else {
-                next_frame += period;
-                if (now > next_frame + period * 4) next_frame = now;
-                else if (next_frame > now) SDL_DelayPrecise(next_frame - now);
-            }
-        }
     };
 
     rt.set_vblank_callback(present_and_pump);

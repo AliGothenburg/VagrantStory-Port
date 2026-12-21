@@ -447,8 +447,6 @@ bool D3D11Renderer::initialize(HWND hwnd, u32 width, u32 height, std::string* er
     sd.OutputWindow                       = hwnd;
     sd.SampleDesc.Count                   = 1;
     sd.Windowed                           = TRUE;
-    sd.SwapEffect                         = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    sd.Flags                              = tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
 
     const D3D_FEATURE_LEVEL levels[] = {
         D3D_FEATURE_LEVEL_11_0,
@@ -457,37 +455,27 @@ bool D3D11Renderer::initialize(HWND hwnd, u32 width, u32 height, std::string* er
     };
     D3D_FEATURE_LEVEL chosen{};
 
-    // The most powerful graphics card (a laptop's dedicated one rather than the integrated one)
+    // The chosen or most powerful graphics card (a laptop's dedicated one rather than the integrated
+    // one), then the system's default, then WARP (drawn by the processor). Each with the best way of
+    // presenting it takes: flip with tearing, flip, blt. WARP keeps the flip model where it can,
+    // because a window that has used it once shows nothing else any more.
     HRESULT hr = E_FAIL;
-    if (auto* adapter = static_cast<IDXGIAdapter*>(acquire_high_performance_adapter())) {
-        hr = D3D11CreateDeviceAndSwapChain(
-            adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
-            levels, 3, D3D11_SDK_VERSION, &sd,
-            &impl_->swapchain, &impl_->device, &chosen, &impl_->context);
-        adapter->Release();
-    }
-    if (FAILED(hr)) {
-        hr = D3D11CreateDeviceAndSwapChain(
-            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
-            levels, 3, D3D11_SDK_VERSION, &sd,
-            &impl_->swapchain, &impl_->device, &chosen, &impl_->context);
-    }
-    if (FAILED(hr) && sd.SwapEffect != DXGI_SWAP_EFFECT_DISCARD) {
-        // No flip model (older system or driver): the blt model, as before
-        sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-        sd.Flags      = 0;
-        tearing       = false;
-        hr = D3D11CreateDeviceAndSwapChain(
-            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
-            levels, 3, D3D11_SDK_VERSION, &sd,
-            &impl_->swapchain, &impl_->device, &chosen, &impl_->context);
-    }
-    if (FAILED(hr)) {
-        // Fallback to WARP high-speed SIMD software D3D11 rasterizer if headless GPU
-        hr = D3D11CreateDeviceAndSwapChain(
-            nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
-            levels, 3, D3D11_SDK_VERSION, &sd,
-            &impl_->swapchain, &impl_->device, &chosen, &impl_->context);
+    ComPtr<IDXGIAdapter> chosen_adapter;
+    chosen_adapter.Attach(static_cast<IDXGIAdapter*>(acquire_high_performance_adapter()));
+    struct Device { IDXGIAdapter* adapter; D3D_DRIVER_TYPE type; };
+    const Device devices[] = {{chosen_adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN}, {nullptr, D3D_DRIVER_TYPE_HARDWARE}, {nullptr, D3D_DRIVER_TYPE_WARP}};
+    const bool tearing_supported = tearing;
+    for (const Device& dev : devices) {
+        if (dev.type == D3D_DRIVER_TYPE_UNKNOWN && !dev.adapter) continue;
+        for (int mode = tearing_supported ? 0 : 1; mode < 3 && FAILED(hr); ++mode) {
+            tearing       = mode == 0;
+            sd.SwapEffect = mode < 2 ? DXGI_SWAP_EFFECT_FLIP_DISCARD : DXGI_SWAP_EFFECT_DISCARD;
+            sd.Flags      = tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
+            hr = D3D11CreateDeviceAndSwapChain(dev.adapter, dev.type, nullptr, 0, levels, 3, D3D11_SDK_VERSION, &sd,
+                                               impl_->swapchain.ReleaseAndGetAddressOf(), impl_->device.ReleaseAndGetAddressOf(), &chosen,
+                                               impl_->context.ReleaseAndGetAddressOf());
+        }
+        if (SUCCEEDED(hr)) break;
     }
     if (FAILED(hr)) {
         if (err) *err = "D3D11CreateDeviceAndSwapChain failed.";
@@ -670,6 +658,9 @@ void D3D11Renderer::shutdown() {
     impl_->blend_premul.Reset();
     for (Impl::TextBox* b : {&impl_->notice, &impl_->stats, &impl_->menu}) { b->srv.Reset(); b->tex.Reset(); }
     impl_->swapchain.Reset();
+    // Direct3D destroys objects later; the window only takes a new flip model swap chain once the
+    // old one is really gone
+    if (impl_->context) impl_->context->Flush();
     impl_->context.Reset();
     impl_->device.Reset();
 #endif
@@ -681,7 +672,10 @@ void D3D11Renderer::shutdown() {
 // Present, noticing a lost device (driver updated or reset after a hang, card removed): drawing
 // stops until the host makes a new one (device_lost())
 void D3D11Renderer::present_frame(bool vsync) {
-    const HRESULT hr = impl_->swapchain->Present(vsync ? 1u : 0u, (!vsync && impl_->tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u);
+    check_lost(impl_->swapchain->Present(vsync ? 1u : 0u, (!vsync && impl_->tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u));
+}
+
+void D3D11Renderer::check_lost(long hr) {
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         device_lost_ = true;
         const HRESULT why = impl_->device ? impl_->device->GetDeviceRemovedReason() : hr;
@@ -695,15 +689,17 @@ void D3D11Renderer::present_frame(bool vsync) {
 void D3D11Renderer::resize(u32 width, u32 height) {
 #ifdef _WIN32
     if (!initialized_ || width == 0 || height == 0) return;
-    if (width == impl_->backbuf_w && height == impl_->backbuf_h) return;
+    if (device_lost_ || (width == impl_->backbuf_w && height == impl_->backbuf_h && impl_->rtv)) return;
 
     impl_->context->OMSetRenderTargets(0, nullptr, nullptr);
     impl_->rtv.Reset();
-    if (SUCCEEDED(impl_->swapchain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, impl_->sc_flags))) {
+    const HRESULT hr = impl_->swapchain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, impl_->sc_flags);
+    if (SUCCEEDED(hr)) {
         impl_->backbuf_w = width;
         impl_->backbuf_h = height;
-        impl_->create_rtv();
     }
+    check_lost(hr); // The device can be lost here too: without this no picture would be shown again
+    if (!device_lost_) impl_->create_rtv(); // Also after another failure: the old buffers are still there
 #else
     (void)width;
     (void)height;
@@ -712,7 +708,11 @@ void D3D11Renderer::resize(u32 width, u32 height) {
 
 void D3D11Renderer::present_vram(const PsxGpu& gpu, bool full_vram, float aspect, bool vsync) {
 #ifdef _WIN32
-    if (!initialized_ || !impl_->rtv || device_lost_) return;
+    if (!initialized_ || device_lost_) return;
+    if (!impl_->rtv && !impl_->create_rtv()) {
+        check_lost(impl_->device->GetDeviceRemovedReason() == S_OK ? S_OK : DXGI_ERROR_DEVICE_REMOVED);
+        return;
+    }
 
     if (!full_vram && !gpu.display_enabled()) {
         // The game switched the video output off (GP1 03h): a TV shows black

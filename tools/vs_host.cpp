@@ -1442,7 +1442,10 @@ int main(int argc, char** argv) {
     host_state.update_window_title(hwnd);
 
     std::vector<u32> frame_bgra;
-    std::vector<std::array<long long, 2>> frame_times; // --frame-times
+    // --frame-times: vblank, present of that vblank, when its picture was ready, when it was shown
+    // (microseconds since the emulation started)
+    struct FrameTime { u32 vblank, sub; long long ready_us, shown_us; };
+    std::vector<FrameTime> frame_times;
     MSG msg{};
     bool running = true;
 
@@ -1460,6 +1463,16 @@ int main(int argc, char** argv) {
     LARGE_INTEGER next_frame{};
     QueryPerformanceFrequency(&qpc_freq);
     QueryPerformanceCounter(&next_frame);
+    const LONGLONG times_start = next_frame.QuadPart;
+    const auto time_us = [&] {
+        LARGE_INTEGER now{};
+        QueryPerformanceCounter(&now);
+        return (now.QuadPart - times_start) * 1000000 / qpc_freq.QuadPart;
+    };
+    long long ready_us = 0;
+    const auto note_present = [&](u32 sub) {
+        if (!frame_times_path.empty()) frame_times.push_back({rt.vblank_count(), sub, ready_us, time_us()});
+    };
     timeBeginPeriod(1);
     auto throttle_frame = [&]() {
         LARGE_INTEGER now{};
@@ -1760,6 +1773,16 @@ int main(int argc, char** argv) {
             if (ra_phase > 0 && ra_phase < runahead) return; // Silent vblank ahead
         }
         const bool ra_show = runahead > 0 && ra_phase == runahead; // Last vblank ahead: only shown
+        // The picture is ready: wait for this vblank's slot, then take the input and show it. So
+        // pictures come at even intervals however long each one took to make (shown as soon as they
+        // were ready, the gaps varied with the work and looked like stutter), and the input is as
+        // fresh as it can be for the next one. Photo mode's replayed vblanks are not shown: no wait.
+        const bool photo_replay = photo_on && rt.gpu().display_swaps() < photo_swaps + 2u && photo_wait + 1u < 12u;
+        if ((runahead == 0 || ra_show) && !photo_replay) {
+            rt.gpu().flush_hr(); // Queued drawing is part of the work, not of the time after the slot
+            ready_us = time_us();
+            if (!no_throttle) throttle_frame();
+        }
         if (!ra_show) {
         if (runahead > 0) ra_real_vb = rt.vblank_count();
 
@@ -1920,6 +1943,7 @@ int main(int argc, char** argv) {
             // No vsync: pacing comes from throttle_frame(), not the monitor's refresh rate
             d3d.present_vram(rt.gpu(), host_state.show_full_vram,
                              launcher::ASPECT_VALUES[std::clamp(host_state.aspect, 0, launcher::ASPECT_COUNT - 1)], false);
+            note_present(0);
             frame_presents = 1;
             const u32 subs = rt.gpu().presents_per_vblank();
             if (subs > 1u && !no_throttle && (GetAsyncKeyState(VK_TAB) & 0x8000) == 0) {
@@ -1939,6 +1963,7 @@ int main(int argc, char** argv) {
                     rt.gpu().set_present_sub(j);
                     d3d.present_vram(rt.gpu(), host_state.show_full_vram,
                                      launcher::ASPECT_VALUES[std::clamp(host_state.aspect, 0, launcher::ASPECT_COUNT - 1)], false);
+                    note_present(j);
                     ++frame_presents;
                 }
                 rt.gpu().set_present_sub(0);
@@ -1963,8 +1988,10 @@ int main(int argc, char** argv) {
                 // Graphics card lost (driver updated or reset after a hang): a new device for the
                 // window, the upscaled picture rebuilt from the native one. The game keeps running.
                 host_log("Direct3D 11: device lost %s, starting it again", d3d.lost_reason().c_str());
+                // Also at 1x, where a backend made earlier is kept but not used: anything left on the
+                // old device keeps its swap chain on the window, and a new one could not be made
                 const bool had_gpu_hr = rt.gpu().hr_backend() && rt.gpu().hr_backend()->gpu_picture_view();
-                if (had_gpu_hr) rt.gpu().set_hr_backend(make_software_hr_backend()); // Drop the old device's picture
+                rt.gpu().set_hr_backend(make_software_hr_backend());
                 d3d.shutdown();
                 RECT client{};
                 GetClientRect(hwnd, &client);
@@ -2005,15 +2032,6 @@ int main(int argc, char** argv) {
                               frame_bgra.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
                 ReleaseDC(hwnd, hdc);
             }
-        }
-        LARGE_INTEGER ft_work{};
-        if (!frame_times_path.empty()) QueryPerformanceCounter(&ft_work);
-        if (!no_throttle) throttle_frame();
-        if (!frame_times_path.empty()) {
-            // Pacing diagnostics: per vblank, when its work was done and when its wait ended (us)
-            LARGE_INTEGER now{};
-            QueryPerformanceCounter(&now);
-            frame_times.push_back({ft_work.QuadPart * 1000000 / qpc_freq.QuadPart, now.QuadPart * 1000000 / qpc_freq.QuadPart});
         }
         {
             // Game log: real speed every 10 s (emulated vblanks per real second against the target),
@@ -2205,8 +2223,8 @@ int main(int argc, char** argv) {
     timeEndPeriod(1);
     if (!frame_times_path.empty()) {
         std::ofstream ft(frame_times_path, std::ios::binary);
-        ft << "work_done_us,shown_us\n";
-        for (const auto& f : frame_times) ft << f[0] << "," << f[1] << "\n";
+        ft << "vblank,present,ready_us,shown_us\n";
+        for (const FrameTime& f : frame_times) ft << f.vblank << "," << f.sub << "," << f.ready_us << "," << f.shown_us << "\n";
     }
     if (use_settings) {
         // Keep in-game changes (F4 filter, F3 16:9, M mute) for the next start

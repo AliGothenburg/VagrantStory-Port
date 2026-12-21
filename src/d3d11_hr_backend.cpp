@@ -777,7 +777,7 @@ void D3D11HrBackend::push_triangle(const HrPrim& p) {
     const GpuVertex* v = p.v;
     const s32 mnx = std::min({v[0].x, v[1].x, v[2].x}), mxx = std::max({v[0].x, v[1].x, v[2].x});
     const s32 mny = std::min({v[0].y, v[1].y, v[2].y}), mxy = std::max({v[0].y, v[1].y, v[2].y});
-    if ((mxx - mnx) >= 1024 || (mxy - mny) >= 512) return; // Same rejection as the PS1
+    if (!p.line && ((mxx - mnx) >= 1024 || (mxy - mny) >= 512)) return; // Same rejection as the PS1 (lines: checked when queued)
     HrVertex proto{};
     proto.tp    = static_cast<u32>(p.texpage) | (static_cast<u32>(p.clut) << 16);
     proto.win   = p.texwin;

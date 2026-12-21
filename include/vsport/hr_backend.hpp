@@ -37,7 +37,8 @@ struct HrPrim {
     bool mset = false, mcheck = false;      // GP0(E6h) mask state when sent
     bool self_tex = false;                  // 15bpp sprite whose texture is its own draw area
     bool flat = false;                      // 2D (no vertex from the GTE): HUD, menus, text
-    bool line = false;                      // Half of a line drawn as a one-pixel band (PsxGpu::draw_line)
+    u8 line = 0;                            // Half of a line drawn as a one-pixel band (PsxGpu::draw_line): LINE_* bits
+    static constexpr u8 LINE_FIRST = 1, LINE_SECOND = 2, LINE_X_MAJOR = 4;
     s32 ox[3]{}, oy[3]{};                   // Extra per-vertex offset in upscaled pixels (rim light)
     // Texture replacement (texture_replace.hpp): image sampled instead of the VRAM texels, at
     // ((u - rep_u0) / rep_su, (v - rep_v0) / rep_sv) in 0..1 (u, v in texels of the texture page)

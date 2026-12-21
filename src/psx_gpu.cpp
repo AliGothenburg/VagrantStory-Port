@@ -652,6 +652,43 @@ void prim_box(const HrPrim& p, float& x1, float& y1, float& x2, float& y2) noexc
 }
 } // namespace
 
+namespace {
+// A line in the upscaled picture: a band one native pixel thick from s to e (s left of or above
+// e), inclusive of the last pixel, as two triangles. Sets the triangle p.line names.
+void set_line_band(HrPrim& p, const GpuVertex& s, const GpuVertex& e) noexcept {
+    const auto moved = [](GpuVertex v, s32 dx, s32 dy) {
+        v.x += dx;
+        v.y += dy;
+        v.fx += static_cast<float>(dx);
+        v.fy += static_cast<float>(dy);
+        return v;
+    };
+    const bool x_major = (p.line & HrPrim::LINE_X_MAJOR) != 0;
+    const GpuVertex c1 = x_major ? moved(e, 1, 0) : moved(s, 1, 0);
+    const GpuVertex c2 = x_major ? moved(s, 0, 1) : moved(e, 0, 1);
+    if ((p.line & HrPrim::LINE_FIRST) != 0) { p.v[0] = s;  p.v[1] = c1; p.v[2] = c2; }
+    else                                    { p.v[0] = c1; p.v[1] = c2; p.v[2] = moved(e, 1, 1); }
+}
+// The two ends again, from either triangle
+void line_ends(const HrPrim& p, GpuVertex& s, GpuVertex& e) noexcept {
+    const auto back = [](GpuVertex v, s32 dx, s32 dy) {
+        v.x -= dx;
+        v.y -= dy;
+        v.fx -= static_cast<float>(dx);
+        v.fy -= static_cast<float>(dy);
+        return v;
+    };
+    const bool x_major = (p.line & HrPrim::LINE_X_MAJOR) != 0;
+    if ((p.line & HrPrim::LINE_FIRST) != 0) {
+        s = p.v[0];
+        e = x_major ? back(p.v[1], 1, 0) : back(p.v[2], 0, 1);
+    } else {
+        e = back(p.v[2], 1, 1);
+        s = x_major ? back(p.v[1], 0, 1) : back(p.v[0], 1, 0);
+    }
+}
+} // namespace
+
 void PsxGpu::squash_flat_prims() {
     // The 2D layer (HUD, menus, text, menu backgrounds) is narrowed by k around the centre of the
     // drawing area, as one piece: it keeps the original 4:3 layout in the middle of the wider
@@ -666,6 +703,41 @@ void PsxGpu::squash_flat_prims() {
     for (std::size_t i = 0; i < n; ++i) {
         HrPrim p = hr_batch_[i];
         bool squash = p.flat && !p.rim && !p.self_tex;
+        if (squash && p.line) {
+            // Both halves of a line alike, from its ends: an end from the 3D view stays on what it
+            // points at, the other goes with the 2D layer, and the band is laid along the new line
+            // (its old direction could leave it without any area). Menu lines narrow at any length.
+            GpuVertex s, e;
+            line_ends(p, s, e);
+            const s32 area_x1 = p.cx1, area_x2 = p.cx2;
+            if (std::abs(e.x - s.x) <= area_x2 - area_x1 + 1) {
+                const float ax = static_cast<float>(area_x1 + area_x2 + 1) * 0.5f;
+                for (GpuVertex* v : {&s, &e}) {
+                    if (v->gte) continue;
+                    v->exact = true;
+                    v->fx = ax + (static_cast<float>(v->x) - ax) * k;
+                    v->fy = static_cast<float>(v->y);
+                    v->fz = 0.0f;
+                }
+                if (!s.gte && !e.gte) { // What lay outside the screen stays hidden (as below)
+                    p.cx1 = static_cast<s32>(std::ceil(ax + (static_cast<float>(area_x1) - ax) * k));
+                    p.cx2 = static_cast<s32>(std::floor(ax + (static_cast<float>(area_x2 + 1) - ax) * k)) - 1;
+                }
+                const auto px = [](const GpuVertex& v) { return v.exact ? v.fx : static_cast<float>(v.x); };
+                const auto py = [](const GpuVertex& v) { return v.exact ? v.fy : static_cast<float>(v.y); };
+                const bool x_major = std::abs(px(e) - px(s)) >= std::abs(py(e) - py(s));
+                p.line = static_cast<u8>((p.line & ~HrPrim::LINE_X_MAJOR) | (x_major ? HrPrim::LINE_X_MAJOR : 0));
+                if (x_major ? px(s) > px(e) : py(s) > py(e)) std::swap(s, e);
+                set_line_band(p, s, e);
+                if (g_show_flat) {
+                    p.shaded = false;
+                    for (GpuVertex& v : p.v) { v.r = 255; v.g = 0; v.b = 255; }
+                }
+            }
+            out.push_back(p);
+            out_offs.push_back(hr_batch_offs_[i]);
+            continue;
+        }
         if (squash) {
             float x1, y1, x2, y2;
             prim_box(p, x1, y1, x2, y2);
@@ -701,7 +773,6 @@ void PsxGpu::squash_flat_prims() {
             p.cx1 = clip_x1;
             p.cx2 = clip_x2;
             for (GpuVertex& v : p.v) {
-                if (p.line && v.gte) continue; // The 3D end of a line stays on what it points at
                 v.exact = true;
                 v.fx = sx(static_cast<float>(v.x));
                 v.fy = static_cast<float>(v.y);
@@ -1031,6 +1102,17 @@ PsxGpu::Vertex PsxGpu::line_vertex(u32 color_word, u32 xy) const {
             v.fy    = pt.y + static_cast<float>(draw_off_y_);
             v.fz    = pt.z;
         }
+        // A line end belongs to the 3D view also when the GTE made a point right beside it: the
+        // battle range sphere is drawn in dashes, each starting a pixel next to the GTE's point.
+        // (A status screen pointer's other end lies at its text, away from any 3D point.)
+        if (!v.gte && v.exact) v.gte = true;
+        const s32 sx = sign_extend_11(xy & 0xFFFFu), sy = sign_extend_11(xy >> 16);
+        for (s32 dy = -2; dy <= 2 && !v.gte; ++dy) {
+            for (s32 dx = -2; dx <= 2 && !v.gte; ++dx) {
+                const u32 near = (static_cast<u32>(static_cast<u16>(sy + dy)) << 16) | static_cast<u16>(sx + dx);
+                v.gte = pgxp_->seen(near, FLAT_GTE_AGE);
+            }
+        }
     }
     return v;
 }
@@ -1044,30 +1126,19 @@ void PsxGpu::draw_line(const Vertex& a, const Vertex& b, bool shaded, bool semi)
         const bool x_major = adx >= ady;
         const Vertex& s = x_major ? (a.x <= b.x ? a : b) : (a.y <= b.y ? a : b);
         const Vertex& e = (&s == &a) ? b : a;
-        const auto moved = [](Vertex v, s32 dx, s32 dy) {
-            v.x += dx;
-            v.y += dy;
-            v.fx += static_cast<float>(dx);
-            v.fy += static_cast<float>(dy);
-            return v;
-        };
-        const Vertex c0 = s;
-        const Vertex c1 = x_major ? moved(e, 1, 0) : moved(s, 1, 0);
-        const Vertex c2 = x_major ? moved(s, 0, 1) : moved(e, 0, 1);
-        const Vertex c3 = moved(e, 1, 1);
         HrPrim p;
         p.shaded = shaded;
         p.semi   = semi;
         p.texpage = texpage_; // Blend mode
-        p.line   = true;
         // Part of the 2D layer when an end is not from the GTE (a status screen pointer runs from
         // the 3D model to the text): only such ends are narrowed with it (squash_flat_prims)
         p.flat   = !(a.gte && b.gte);
         const s32 bx1 = std::min(a.x, b.x), by1 = std::min(a.y, b.y), bx2 = std::max(a.x, b.x), by2 = std::max(a.y, b.y);
-        p.v[0] = c0; p.v[1] = c1; p.v[2] = c2;
-        hr_queue(p, bx1, by1, bx2, by2);
-        p.v[0] = c1; p.v[1] = c2; p.v[2] = c3;
-        hr_queue(p, bx1, by1, bx2, by2);
+        for (const u8 half : {HrPrim::LINE_FIRST, HrPrim::LINE_SECOND}) {
+            p.line = static_cast<u8>(half | (x_major ? HrPrim::LINE_X_MAJOR : 0));
+            set_line_band(p, s, e);
+            hr_queue(p, bx1, by1, bx2, by2);
+        }
     }
 
     // The PS1's own line stepping (as in Mednafen / DuckStation): 32.32 fixed point, drawn from
@@ -1104,8 +1175,8 @@ void PsxGpu::draw_line(const Vertex& a, const Vertex& b, bool shaded, bool semi)
     }
     const u32 abr = (texpage_ >> 5) & 3u;
     for (s32 i = 0; i <= k; ++i) {
-        const s32 x = static_cast<s32>((cx >> 32) & 2047);
-        const s32 y = static_cast<s32>((cy >> 32) & 2047);
+        const s32 x = static_cast<s32>(cx >> 32); // Not wrapped, as for polygons
+        const s32 y = static_cast<s32>(cy >> 32);
         if (x >= clip_x1_ && x <= clip_x2_ && y >= clip_y1_ && y <= clip_y2_) {
             const u8 r = shaded ? static_cast<u8>(cr >> 12) : a.r;
             const u8 g = shaded ? static_cast<u8>(cg >> 12) : a.g;

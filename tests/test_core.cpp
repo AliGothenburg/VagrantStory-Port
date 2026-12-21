@@ -10,6 +10,7 @@
 #include "vsport/psx_exe.hpp"
 #include "vsport/psx_gpu.hpp"
 #include "vsport/runtime.hpp"
+#include "vsport/state_io.hpp"
 
 #include <cassert>
 #include <cstdio>
@@ -657,6 +658,84 @@ void test_gpu_exact_vertex_positions() {
     CHECK(!cache.lookup(xy(10, 10), pt), "Stale exact points are not used");
 }
 
+// Lines (GP0 40h-5Fh): native and upscaled, across a save state, and in the narrowed 2D layer
+void test_gpu_lines() {
+    constexpr u32 S = 4;
+    const auto xy = [](s32 x, s32 y) { return (static_cast<u32>(static_cast<u16>(y)) << 16) | static_cast<u16>(x); };
+    const auto area = [](PsxGpu& g, u32 x2, u32 y2) {
+        g.write_gp0(0xE3000000u);
+        g.write_gp0(0xE4000000u | (y2 << 10) | x2);
+        g.write_gp0(0xE5000000u);
+    };
+    // Any upscaled pixel drawn inside one native pixel
+    const auto hr_drawn = [](const PsxGpu& g, u32 x, u32 y) {
+        for (u32 j = 0; j < S; ++j) {
+            for (u32 i = 0; i < S; ++i) {
+                if ((g.hr_vram()[static_cast<std::size_t>(y * S + j) * (PsxGpu::VRAM_WIDTH * S) + x * S + i] & 0xFFFFFFu) != 0u) return true;
+            }
+        }
+        return false;
+    };
+    {
+        // The longest lines the PS1 draws, natively and upscaled; one pixel more is not drawn
+        PsxGpu g;
+        g.set_internal_scale(S);
+        area(g, 1023, 511);
+        for (u32 w : {0x40FFFFFFu, xy(0, 100), xy(1023, 100), 0x40FFFFFFu, xy(7, 0), xy(7, 511)}) g.write_gp0(w);
+        g.flush_hr();
+        CHECK(g.read_vram_pixel(0, 100) != 0u && g.read_vram_pixel(1023, 100) != 0u && g.read_vram_pixel(512, 101) == 0u, "Longest flat line, native");
+        CHECK(hr_drawn(g, 0, 100) && hr_drawn(g, 1023, 100) && !hr_drawn(g, 512, 101), "Longest flat line, upscaled");
+        CHECK(hr_drawn(g, 7, 0) && hr_drawn(g, 7, 511), "Longest steep line, upscaled");
+    }
+    {
+        // A state saved between the colour and the position of a shaded polyline's point, loaded by
+        // a GPU whose last polyline was a flat one: the rest is drawn the same, and the end marker
+        // ends it (the fill after it must work)
+        const std::vector<u32> first = {0x580000FFu, xy(10, 10), 0x0000FF00u, xy(50, 10), 0x00FF0000u};
+        const std::vector<u32> rest = {xy(50, 60), 0x00FFFFFFu, xy(10, 60), 0x55555555u, 0x02FFFFFFu, xy(96, 96), xy(16, 16)};
+        PsxGpu a, b;
+        area(a, 255, 255);
+        area(b, 255, 255);
+        for (u32 w : {0x48FFFFFFu, xy(200, 200), xy(210, 200), 0x55555555u}) b.write_gp0(w);
+        for (u32 w : first) a.write_gp0(w);
+        StateIO out;
+        a.serialize(out);
+        StateIO in(out.buffer());
+        b.serialize(in);
+        CHECK(in.ok(), "State inside a polyline loads");
+        for (u32 w : rest) { a.write_gp0(w); b.write_gp0(w); }
+        bool same = true;
+        for (u32 y = 0; y < 256; ++y) for (u32 x = 0; x < 256; ++x) same = same && a.read_vram_pixel(x, y) == b.read_vram_pixel(x, y);
+        CHECK(same, "Polyline goes on after a state load as without it");
+        CHECK(b.read_vram_pixel(50, 35) != 0u && b.read_vram_pixel(30, 60) != 0u && b.read_vram_pixel(100, 100) == 0x7FFFu, "Polyline finished and the next command drawn");
+    }
+    {
+        // Wide picture: the 2D layer narrowed to 3/4 around x = 160
+        PgxpCache cache;
+        cache.set_enabled(true);
+        cache.store(xy(5, 100), 5.0f, 100.0f, 100.0f);   // Ends from the 3D view
+        cache.store(xy(54, 150), 54.0f, 150.0f, 100.0f);
+        cache.store(xy(291, 60), 291.0f, 60.0f, 100.0f);  // A sphere point, where the last dash ended
+        cache.store(xy(300, 60), 300.0f, 60.0f, 100.0f);  // The next one
+        PsxGpu g;
+        g.set_internal_scale(S);
+        g.set_pgxp(&cache);
+        g.set_hud_squash(0.75f);
+        area(g, 319, 239);
+        for (u32 w : {0x40FFFFFFu, xy(5, 100), xy(100, 100),     // From a 3D point beside the 4:3 area to the text
+                      0x40FFFFFFu, xy(54, 150), xy(20, 180),     // Becomes upright when narrowed: 20 -> 55
+                      0x40FFFFFFu, xy(10, 200), xy(310, 200),    // A 2D line nearly as wide as the screen
+                      0x40FFFFFFu, xy(100, 230), xy(200, 239),   // Ends on the last row
+                      0x40FFFFFFu, xy(292, 61), xy(300, 60)}) g.write_gp0(w); // A dash of the battle sphere: from a pixel beside a 3D point
+        g.flush_hr();
+        CHECK(hr_drawn(g, 293, 61) && !hr_drawn(g, 270, 61), "A line end next to a 3D point stays in the 3D view");
+        CHECK(hr_drawn(g, 6, 100) && hr_drawn(g, 30, 100) && hr_drawn(g, 114, 100) && !hr_drawn(g, 120, 100), "3D end of a line reaches its point, 2D end is narrowed");
+        CHECK(hr_drawn(g, 54, 152) && (hr_drawn(g, 54, 165) || hr_drawn(g, 55, 165)) && hr_drawn(g, 55, 178), "Narrowed line that turns upright is still drawn");
+        CHECK(!hr_drawn(g, 40, 200) && hr_drawn(g, 50, 200) && hr_drawn(g, 270, 200) && !hr_drawn(g, 280, 200), "Wide 2D line is narrowed with the layer");
+        CHECK(!hr_drawn(g, 105, 230) && hr_drawn(g, 115, 230) && hr_drawn(g, 189, 239) && !hr_drawn(g, 198, 239), "Both halves of a line are narrowed alike");
+    }
+}
+
 // Perspective-correct texturing: vertex A (u=0, depth 100) to B (u=200, depth 400). Halfway across
 // the screen the affine PS1 mapping samples u=100; the correct perspective position is u=40.
 void test_gpu_perspective_textures() {
@@ -1281,6 +1360,7 @@ int main() {
     test_free_camera();
     test_instant_text();
     test_gpu_display_off_is_black();
+    test_gpu_lines();
     test_gpu_otc_and_dma_linked_list();
     test_interpreter_and_lifter_pipeline();
     test_lifter_labeled_delay_slot_runs_once();

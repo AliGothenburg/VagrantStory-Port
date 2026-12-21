@@ -242,7 +242,7 @@ private:
     Gp0Mode mode_       = Gp0Mode::Command;
     bool in_polyline_   = false;
     // Polyline being received: its last point and, when shaded, the colour waiting for its point.
-    // Not in save states: after a load the polyline goes on from its next point.
+    // Save states keep it without a change of format (see serialize).
     Vertex poly_last_{};
     u32 poly_color_ = 0;
     bool poly_shaded_ = false, poly_semi_ = false, poly_color_waiting_ = false, poly_valid_ = false;

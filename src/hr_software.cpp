@@ -336,7 +336,7 @@ void SoftwareHrBackend::hr_draw_tri(const HrPrim& p, s32 band_y0, s32 band_y1) {
     {
         const s32 mnx = std::min({v[0].x, v[1].x, v[2].x}), mxx = std::max({v[0].x, v[1].x, v[2].x});
         const s32 mny = std::min({v[0].y, v[1].y, v[2].y}), mxy = std::max({v[0].y, v[1].y, v[2].y});
-        if ((mxx - mnx) >= 1024 || (mxy - mny) >= 512) return;
+        if (!p.line && ((mxx - mnx) >= 1024 || (mxy - mny) >= 512)) return; // (Lines: checked when queued, before their band was made)
     }
     s32 X[3], Y[3];
     for (int i = 0; i < 3; ++i) {

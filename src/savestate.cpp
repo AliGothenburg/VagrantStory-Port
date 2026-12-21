@@ -31,11 +31,37 @@ void PsxGpu::serialize(StateIO& io) {
     io.vec(vram_);
     io.pod(mask_set_);
     io.pod(mask_check_);
-    io.vec(fifo_);
+    // A polyline being received travels in the spare bits of its flag byte and in the command
+    // words, which are empty then: the format stays that of older states
+    std::vector<u32> words = fifo_;
+    u8 poly = in_polyline_ ? 1u : 0u;
+    if (io.saving() && in_polyline_) {
+        poly |= static_cast<u8>((poly_shaded_ ? 2u : 0u) | (poly_semi_ ? 4u : 0u) | (poly_color_waiting_ ? 8u : 0u) | (poly_valid_ ? 16u : 0u));
+        words = {poly_color_, static_cast<u32>(poly_last_.r) | (static_cast<u32>(poly_last_.g) << 8) | (static_cast<u32>(poly_last_.b) << 16),
+                 static_cast<u32>(poly_last_.x), static_cast<u32>(poly_last_.y)};
+    }
+    io.vec(words);
     io.pod(expected_words_);
     io.pod(mode_);
-    io.pod(in_polyline_);
-    if (!io.saving()) poly_valid_ = false; // Its last point is not saved: drawing resumes from the next one
+    io.pod(poly);
+    if (!io.saving()) {
+        in_polyline_        = (poly & 1u) != 0;
+        poly_shaded_        = (poly & 2u) != 0;
+        poly_semi_          = (poly & 4u) != 0;
+        poly_color_waiting_ = (poly & 8u) != 0;
+        poly_valid_         = in_polyline_ && (poly & 16u) != 0 && words.size() == 4u;
+        poly_last_          = Vertex{};
+        if (poly_valid_) {
+            poly_color_  = words[0];
+            poly_last_.r = static_cast<u8>(words[1]);
+            poly_last_.g = static_cast<u8>(words[1] >> 8);
+            poly_last_.b = static_cast<u8>(words[1] >> 16);
+            poly_last_.x = static_cast<s32>(words[2]);
+            poly_last_.y = static_cast<s32>(words[3]);
+        }
+        if (in_polyline_) words.clear();
+        fifo_ = std::move(words);
+    }
     io.pod(xfer_x_); io.pod(xfer_y_); io.pod(xfer_w_); io.pod(xfer_h_); io.pod(xfer_cx_); io.pod(xfer_cy_);
     io.pod(gpuread_latch_);
     {
