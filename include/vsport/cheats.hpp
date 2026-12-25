@@ -42,6 +42,11 @@ public:
 
     [[nodiscard]] const std::vector<Cheat>& cheats() const noexcept { return cheats_; }
     [[nodiscard]] std::size_t enabled_count() const noexcept;
+    // Switches one cheat on or off (index into cheats())
+    void set_enabled(std::size_t index, bool on);
+    // The cheat file text with cheat `index` switched on or off: only its [Name] line changes
+    // (" off" added or taken away); comments, codes and line endings stay as they are
+    [[nodiscard]] static std::string with_enabled(const std::string& text, std::size_t index, bool on);
 
 private:
     std::vector<Cheat> cheats_;

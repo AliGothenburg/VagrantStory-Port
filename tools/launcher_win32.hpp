@@ -87,6 +87,8 @@ struct GameSettings {
     bool high_refresh   = true;   // 120 Hz+ screens: several in-between pictures per game frame (with frame_interp)
     int  cutscene_speed = 1;      // Cutscenes run 1 (normal), 2 or 3 times as fast (not while a button is held)
     bool show_timer     = false;  // The game's play time in the top right corner (speedruns; European disc)
+    int  text_size      = 100;    // The port's own text (menu, notices, speed line) in percent: 75..150
+    int  brightness     = 100;    // Picture brightness (gamma) in percent: 80..150, 100 = as the game made it
     int  touch_controls = 0;      // On-screen buttons (SDL host): 0 = when the screen is touched, 1 = always, 2 = never
     int  language       = 0;      // Texts: 0 = follow the system, 1 = English, 2 = Turkish (vsport/i18n.hpp)
     pad::ButtonMap pad_map = pad::default_button_map(); // Controller button remap

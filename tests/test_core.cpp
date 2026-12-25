@@ -1,3 +1,4 @@
+#include "vsport/audio_resampler.hpp"
 #include "vsport/cdrom_iso.hpp"
 #include "vsport/cfg_lifter.hpp"
 #include "vsport/cheats.hpp"
@@ -13,6 +14,7 @@
 #include "vsport/state_io.hpp"
 
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -658,6 +660,75 @@ void test_gpu_exact_vertex_positions() {
     CHECK(!cache.lookup(xy(10, 10), pt), "Stale exact points are not used");
 }
 
+// Cheat manager: switching a cheat in the menu rewrites only its [Name] line of the file
+void test_cheat_file_switching() {
+    const std::string file = "# My cheats\r\n[Max HP]\r\n80012345 03E7\r\n  [Risk 0] off\r\n80012346 0000\r\n[Gold]\r\n";
+    const std::string a = CheatList::with_enabled(file, 0, false);
+    CHECK(a == "# My cheats\r\n[Max HP] off\r\n80012345 03E7\r\n  [Risk 0] off\r\n80012346 0000\r\n[Gold]\r\n", "First cheat switched off: " << a);
+    const std::string b = CheatList::with_enabled(file, 1, true);
+    CHECK(b == "# My cheats\r\n[Max HP]\r\n80012345 03E7\r\n  [Risk 0]\r\n80012346 0000\r\n[Gold]\r\n", "Second cheat switched on, indent kept: " << b);
+    CHECK(CheatList::with_enabled("[A]\n[B]", 1, false) == "[A]\n[B] off", "Last line without a line ending");
+    CheatList c;
+    c.parse(a);
+    CHECK(c.cheats().size() == 3 && !c.cheats()[0].enabled && !c.cheats()[1].enabled && c.cheats()[2].enabled, "The rewritten file reads back the same");
+}
+// Sound to the sound card's rate: a 1 kHz tone keeps its pitch and loudness, and the speed that
+// keeps the queue at its target stays within half a percent and settles
+void test_audio_resampler() {
+    StereoResampler rs;
+    constexpr double PI = 3.14159265358979323846;
+    std::vector<s16> in(44100 * 2);
+    for (std::size_t i = 0; i < 44100; ++i) {
+        const s16 v = static_cast<s16>(std::lround(16000.0 * std::sin(2.0 * PI * 1000.0 * static_cast<double>(i) / 44100.0)));
+        in[i * 2] = v; in[i * 2 + 1] = static_cast<s16>(-v);
+    }
+    rs.push(in.data(), 44100);
+    std::vector<s16> out(48000 * 2);
+    const std::size_t made = rs.pull(out.data(), 48000, 44100.0 / 48000.0);
+    CHECK(made > 47900 && made <= 48000, "Resampler makes the frames of 1 s at 48 kHz: " << made);
+    // Upward zero crossings over 0.9 s (after the start): 1 kHz -> about 900
+    int crossings = 0, peak = 0;
+    for (std::size_t i = 4801; i < 48000 - 100; ++i) {
+        if (out[(i - 1) * 2] < 0 && out[i * 2] >= 0) ++crossings;
+        peak = std::max(peak, std::abs(static_cast<int>(out[i * 2])));
+        CHECK(out[i * 2 + 1] == static_cast<s16>(-out[i * 2]) || std::abs(out[i * 2 + 1] + out[i * 2]) <= 1, "Right channel kept apart");
+        if (g_failures > 0) break;
+    }
+    CHECK(crossings >= 890 && crossings <= 910, "Pitch kept: " << crossings << " cycles");
+    CHECK(peak >= 15800 && peak <= 16200, "Loudness kept: peak " << peak);
+    CHECK(rs.buffered() < 8.0, "Input used up: " << rs.buffered());
+    QueueRateControl rc;
+    double level = 3000.0;
+    for (int i = 0; i < 2000; ++i) level += (rc.update(level, 2646.0) - 1.0) * -735.0; // Playing faster drains the queue
+    CHECK(rc.highest() <= 1.0 + QueueRateControl::MAX + 1e-9 && rc.lowest() >= 1.0 - QueueRateControl::MAX - 1e-9, "Speed within half a percent");
+    CHECK(std::abs(level - 2646.0) < 60.0, "Queue settles at its target: " << level);
+}
+// The title screen is an image uploaded whole and then shown: such a picture is recognised (wide
+// pictures show it at 4:3); once the game draws over most of it, it is a drawn picture again
+void test_gpu_display_is_image() {
+    PsxGpu g;
+    g.write_gp0(0xA0000000u);                 // 320 x 240 image at (0,0), where the picture is shown
+    g.write_gp0(0u);
+    g.write_gp0((240u << 16) | 320u);
+    for (u32 i = 0; i < 320u * 240u / 2u; ++i) g.write_gp0(0x12345678u);
+    g.on_vblank();
+    CHECK(g.display_is_image(), "Uploaded screen image is recognised");
+    g.write_gp0(0xE3000000u);                 // Small text box drawn over it: still the image
+    g.write_gp0(0xE4000000u | (239u << 10) | 319u);
+    g.write_gp0(0x02FFFFFFu); g.write_gp0((100u << 16) | 96u); g.write_gp0((40u << 16) | 128u);
+    g.on_vblank();
+    CHECK(g.display_is_image(), "Image with a small box drawn over it is still the image");
+    g.write_gp0(0x02000000u); g.write_gp0(0u); g.write_gp0((240u << 16) | 320u); // Cleared for a drawn scene
+    g.on_vblank();
+    CHECK(!g.display_is_image(), "Cleared picture is no image");
+    PsxGpu h;                                  // A texture page uploaded beside the picture
+    h.write_gp0(0xA0000000u);
+    h.write_gp0(640u);
+    h.write_gp0((256u << 16) | 64u);
+    for (u32 i = 0; i < 64u * 256u / 2u; ++i) h.write_gp0(0u);
+    h.on_vblank();
+    CHECK(!h.display_is_image(), "Textures elsewhere make no image");
+}
 // Lines (GP0 40h-5Fh): native and upscaled, across a save state, and in the narrowed 2D layer
 void test_gpu_lines() {
     constexpr u32 S = 4;
@@ -1361,6 +1432,9 @@ int main() {
     test_instant_text();
     test_gpu_display_off_is_black();
     test_gpu_lines();
+    test_gpu_display_is_image();
+    test_audio_resampler();
+    test_cheat_file_switching();
     test_gpu_otc_and_dma_linked_list();
     test_interpreter_and_lifter_pipeline();
     test_lifter_labeled_delay_slot_runs_once();

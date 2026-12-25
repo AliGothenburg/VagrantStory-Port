@@ -8,8 +8,9 @@
 
 namespace vsport {
 
-// Host gamepad input for vs_host: XInput (Xbox and XInput-compatible pads, up to 4) plus a
-// DirectInput fallback for DualShock 4 / DualSense and other generic HID gamepads.
+// Host gamepad input for vs_host: SDL3 (every controller it knows, with vibration: Xbox,
+// DualShock 4, DualSense, Switch Pro...) when built with VSPORT_WIN_SDL_INPUT; otherwise, or when
+// SDL cannot start, XInput (up to 4) plus a DirectInput fallback for other HID gamepads.
 // Controllers can be plugged in or removed at any time.
 class Win32GamepadInput {
 public:

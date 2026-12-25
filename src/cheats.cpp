@@ -31,6 +31,40 @@ bool supported(u8 type) {
 
 } // namespace
 
+void CheatList::set_enabled(std::size_t index, bool on) {
+    if (index < cheats_.size()) cheats_[index].enabled = on;
+}
+
+std::string CheatList::with_enabled(const std::string& text, std::size_t index, bool on) {
+    std::string out;
+    out.reserve(text.size() + 8);
+    std::size_t pos = 0, header = 0;
+    bool first = true;
+    while (pos < text.size()) {
+        std::size_t end = text.find('\n', pos);
+        const std::size_t next = end == std::string::npos ? text.size() : end + 1;
+        if (end == std::string::npos) end = text.size();
+        std::size_t body_end = end;
+        if (body_end > pos && text[body_end - 1] == '\r') --body_end; // Keep CRLF lines CRLF
+        std::string line = text.substr(pos, body_end - pos);
+        const std::string ending = text.substr(body_end, next - body_end);
+        std::string bom;
+        if (first && line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF) { bom = line.substr(0, 3); line.erase(0, 3); }
+        first = false;
+        const std::string t = trim(line);
+        if (!t.empty() && t[0] == '[' && t.find(']') != std::string::npos) {
+            if (header == index) {
+                const std::size_t indent = line.find('[');
+                line = line.substr(0, indent) + t.substr(0, t.find(']') + 1) + (on ? "" : " off");
+            }
+            ++header;
+        }
+        out += bom + line + ending;
+        pos = next;
+    }
+    return out;
+}
+
 void CheatList::parse(const std::string& text, std::vector<std::string>* problems) {
     cheats_.clear();
     std::istringstream in(text);

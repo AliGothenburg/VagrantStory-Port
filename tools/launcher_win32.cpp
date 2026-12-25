@@ -80,7 +80,7 @@ GameSettings load_settings(const std::filesystem::path& ini) {
         else if (key == "texture_filter") s.texture_filter = clamp_int(num, 0, 2);
         else if (key == "rim_light")     s.rim_light = clamp_int(num, 0, 2);
         else if (key == "pgxp")          s.pgxp = clamp_int(num, 0, 2);
-        else if (key == "filter")        s.filter = clamp_int(num, 0, 2);
+        else if (key == "filter")        s.filter = clamp_int(num, 0, 3);
         else if (key == "integer_scale") s.integer_scale = num != 0;
         else if (key == "color_filter")  s.color_filter = clamp_int(num, 0, COLOR_FILTER_COUNT - 1);
         else if (key == "widescreen")    s.widescreen = num != 0;
@@ -93,6 +93,8 @@ GameSettings load_settings(const std::filesystem::path& ini) {
         else if (key == "instant_text")  s.instant_text = num != 0;
         else if (key == "show_fps")      s.show_fps = num != 0;
         else if (key == "show_timer")    s.show_timer = num != 0;
+        else if (key == "text_size")     s.text_size = clamp_int(num, 75, 150);
+        else if (key == "brightness")    s.brightness = clamp_int(num, 80, 150);
         else if (key == "cutscene_speed") s.cutscene_speed = std::clamp(num, 1, 3);
         else if (key == "high_refresh")  s.high_refresh = num != 0;
         else if (key == "rumble_strength") s.rumble_strength = clamp_int(num, 25, 100);
@@ -208,6 +210,10 @@ void save_settings(const std::filesystem::path& ini, const GameSettings& s) {
     out << "show_fps=" << (s.show_fps ? 1 : 0) << "\n";
     out << "# show_timer: the game's play time in the top right corner (speedruns; European disc)\n";
     out << "show_timer=" << (s.show_timer ? 1 : 0) << "\n";
+    out << "# text_size: the port's own text (in-game menu, notices, speed line) in percent, 75-150\n";
+    out << "text_size=" << s.text_size << "\n";
+    out << "# brightness: picture brightness (gamma) in percent, 80-150; 100 = as the game made it\n";
+    out << "brightness=" << s.brightness << "\n";
     out << "# cutscene_speed: cutscenes 1 = normal, 2 or 3 times as fast (not while a button is held)\n";
     out << "cutscene_speed=" << s.cutscene_speed << "\n";
     out << "# high_refresh: on 120 Hz+ screens, several in-between pictures per game frame (with frame_interp)\n";
@@ -653,8 +659,9 @@ void build_controls(LauncherState& st) {
     fill_window_sizes(st, s.window_height);
     y += 34;
     label(txt(L"Picture filter:", L"Görüntü filtresi:"), y);
-    add_combo(st, CX, y, CW, ID_FILTER_COMBO, {txt(L"Sharp pixels", L"Keskin piksel"), txt(L"Smooth (bilinear)", L"Yumuşak (bilinear)"), txt(L"CRT scanlines", L"CRT tarama çizgileri")},
-              clamp_int(s.filter, 0, 2));
+    add_combo(st, CX, y, CW, ID_FILTER_COMBO, {txt(L"Sharp pixels", L"Keskin piksel"), txt(L"Smooth (bilinear)", L"Yumuşak (bilinear)"), txt(L"CRT scanlines", L"CRT tarama çizgileri"),
+               txt(L"Sharpened (smooth + sharpening)", L"Keskinleştirilmiş (yumuşak + keskinleştirme)")},
+              clamp_int(s.filter, 0, 3));
     y += 34;
     label(txt(L"Colour blindness filter:", L"Renk körlüğü filtresi:"), y);
     add_combo(st, CX, y, CW, ID_COLOR_FILTER_COMBO, {txt(L"Off", L"Kapalı"), txt(L"Protanopia (red)", L"Protanopi (kırmızı)"),
@@ -832,7 +839,7 @@ void read_controls(LauncherState& st) {
     s.texture_filter = clamp_int(static_cast<int>(SendMessageW(item(st, ID_TEXFILTER_CHECK), CB_GETCURSEL, 0, 0)), 0, 2);
     s.rim_light     = clamp_int(static_cast<int>(SendMessageW(item(st, ID_RIM_COMBO), CB_GETCURSEL, 0, 0)), 0, 2);
     s.pgxp          = clamp_int(static_cast<int>(SendMessageW(item(st, ID_PGXP_COMBO), CB_GETCURSEL, 0, 0)), 0, 2);
-    s.filter        = clamp_int(static_cast<int>(SendMessageW(item(st, ID_FILTER_COMBO), CB_GETCURSEL, 0, 0)), 0, 2);
+    s.filter        = clamp_int(static_cast<int>(SendMessageW(item(st, ID_FILTER_COMBO), CB_GETCURSEL, 0, 0)), 0, 3);
     s.integer_scale = SendMessageW(item(st, ID_INTEGER_CHECK), BM_GETCHECK, 0, 0) == BST_CHECKED;
     s.color_filter  = clamp_int(static_cast<int>(SendMessageW(item(st, ID_COLOR_FILTER_COMBO), CB_GETCURSEL, 0, 0)), 0, COLOR_FILTER_COUNT - 1);
     s.widescreen    = SendMessageW(item(st, ID_WIDE_CHECK), BM_GETCHECK, 0, 0) == BST_CHECKED;

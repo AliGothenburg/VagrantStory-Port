@@ -7,6 +7,9 @@
 #include <windows.h>
 #include <Xinput.h>
 #include <dinput.h>
+#ifdef VSPORT_WIN_SDL_INPUT
+#include <SDL3/SDL.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -62,6 +65,112 @@ std::set<DWORD> collect_xinput_vid_pids() {
 
 struct Win32GamepadInput::Impl {
     HWND hwnd = nullptr;
+
+#ifdef VSPORT_WIN_SDL_INPUT
+    // SDL3: every controller SDL knows (Xbox, DualShock 4, DualSense, Switch Pro, 8BitDo...), with
+    // vibration on each. When SDL cannot start, the XInput / DirectInput code below is used.
+    bool sdl = false;
+    std::vector<SDL_Gamepad*> pads;
+    ULONGLONG rumble_sent = 0; // SDL vibration stops by itself after the time it is given: renewed
+
+    bool sdl_start() {
+        // Read the controllers whatever window is in front, as XInput did (and the game window
+        // is not SDL's); no SDL video: the Win32 window and Direct3D stay as they are
+        SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+        if (!SDL_Init(SDL_INIT_GAMEPAD)) {
+            if (log) {
+                char line[192];
+                std::snprintf(line, sizeof(line), "SDL controllers could not start (%s): XInput / DirectInput", SDL_GetError());
+                log(line);
+            }
+            return false;
+        }
+        sdl = true;
+        int n = 0;
+        if (SDL_JoystickID* ids = SDL_GetGamepads(&n)) {
+            for (int i = 0; i < n; ++i) sdl_add(ids[i]);
+            SDL_free(ids);
+        }
+        return true;
+    }
+    void sdl_add(SDL_JoystickID id) {
+        for (SDL_Gamepad* g : pads) if (SDL_GetGamepadID(g) == id) return;
+        if (SDL_Gamepad* g = SDL_OpenGamepad(id)) {
+            pads.push_back(g);
+            const char* name = SDL_GetGamepadName(g);
+            char line[256];
+            std::snprintf(line, sizeof(line), "Controller connected: %s (%s, vibration %s)", name ? name : "?",
+                          SDL_GetGamepadStringForType(SDL_GetGamepadType(g)) ? SDL_GetGamepadStringForType(SDL_GetGamepadType(g)) : "unknown",
+                          SDL_GetBooleanProperty(SDL_GetGamepadProperties(g), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false) ? "yes" : "no");
+            std::printf("[vs_host] %s\n", line);
+            std::fflush(stdout);
+            if (log) log(line);
+            rumble_sent = 0; // The new one gets the current vibration too
+        }
+    }
+    void sdl_remove(SDL_JoystickID id) {
+        for (auto it = pads.begin(); it != pads.end(); ++it) {
+            if (SDL_GetGamepadID(*it) != id) continue;
+            SDL_CloseGamepad(*it);
+            pads.erase(it);
+            if (log) log("Controller removed");
+            return;
+        }
+    }
+    void sdl_stop() {
+        if (!sdl) return;
+        for (SDL_Gamepad* g : pads) {
+            SDL_RumbleGamepad(g, 0, 0, 0);
+            SDL_CloseGamepad(g);
+        }
+        pads.clear();
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+        sdl = false;
+    }
+    // Active-high PS1 bits by position (bottom face button = Cross), as XInput gave them
+    u16 sdl_poll() {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_EVENT_GAMEPAD_ADDED) sdl_add(e.gdevice.which);
+            else if (e.type == SDL_EVENT_GAMEPAD_REMOVED) sdl_remove(e.gdevice.which);
+        }
+        u16 p = 0;
+        for (SDL_Gamepad* g : pads) {
+            const auto b = [g](SDL_GamepadButton x) { return SDL_GetGamepadButton(g, x); };
+            if (b(SDL_GAMEPAD_BUTTON_DPAD_UP)) p |= pad::UP;
+            if (b(SDL_GAMEPAD_BUTTON_DPAD_DOWN)) p |= pad::DOWN;
+            if (b(SDL_GAMEPAD_BUTTON_DPAD_LEFT)) p |= pad::LEFT;
+            if (b(SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) p |= pad::RIGHT;
+            if (b(SDL_GAMEPAD_BUTTON_START)) p |= pad::START;
+            if (b(SDL_GAMEPAD_BUTTON_BACK)) p |= pad::SELECT;
+            if (b(SDL_GAMEPAD_BUTTON_LEFT_STICK)) p |= pad::L3;
+            if (b(SDL_GAMEPAD_BUTTON_RIGHT_STICK)) p |= pad::R3;
+            if (b(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) p |= pad::L1;
+            if (b(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) p |= pad::R1;
+            if (b(SDL_GAMEPAD_BUTTON_SOUTH)) p |= pad::CROSS;
+            if (b(SDL_GAMEPAD_BUTTON_EAST)) p |= pad::CIRCLE;
+            if (b(SDL_GAMEPAD_BUTTON_WEST)) p |= pad::SQUARE;
+            if (b(SDL_GAMEPAD_BUTTON_NORTH)) p |= pad::TRIANGLE;
+            if (SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 8000) p |= pad::L2;
+            if (SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 8000) p |= pad::R2;
+            const int x = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX), y = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY);
+            if (y < -pad::XINPUT_STICK_DEADZONE) p |= pad::UP; // SDL: +y is down
+            if (y > pad::XINPUT_STICK_DEADZONE) p |= pad::DOWN;
+            if (x < -pad::XINPUT_STICK_DEADZONE) p |= pad::LEFT;
+            if (x > pad::XINPUT_STICK_DEADZONE) p |= pad::RIGHT;
+            take_right(SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0f, SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0f);
+            take_left(static_cast<float>(x) / 32767.0f, static_cast<float>(y) / 32767.0f);
+        }
+        return p;
+    }
+    // Motors as the XInput code drove them: large = heavy low-frequency motor, small = light one
+    void sdl_rumble(WORD low, WORD high, bool changed) {
+        const ULONGLONG now = GetTickCount64();
+        if (!changed && (low == 0 && high == 0 ? true : now - rumble_sent < 2000)) return;
+        rumble_sent = now;
+        for (SDL_Gamepad* g : pads) SDL_RumbleGamepad(g, low, high, (low || high) ? 5000 : 0);
+    }
+#endif
 
     // XInput
     std::array<bool, XUSER_MAX_COUNT> xi_connected{};
@@ -246,6 +355,9 @@ Win32GamepadInput::~Win32GamepadInput() {
 
 bool Win32GamepadInput::initialize(void* hwnd) {
     impl_->hwnd = static_cast<HWND>(hwnd);
+#ifdef VSPORT_WIN_SDL_INPUT
+    if (impl_->sdl_start()) return true;
+#endif
     const HRESULT hr = DirectInput8Create(GetModuleHandleW(nullptr), DIRECTINPUT_VERSION, IID_IDirectInput8W,
                                           reinterpret_cast<void**>(&impl_->di), nullptr);
     if (FAILED(hr)) {
@@ -257,6 +369,9 @@ bool Win32GamepadInput::initialize(void* hwnd) {
 void Win32GamepadInput::shutdown() {
     if (!impl_) return;
     set_rumble(false, 0); // Never leave a controller vibrating
+#ifdef VSPORT_WIN_SDL_INPUT
+    impl_->sdl_stop();
+#endif
     if (impl_->di_dev) {
         impl_->di_dev->Unacquire();
         impl_->di_dev->Release();
@@ -272,6 +387,9 @@ u16 Win32GamepadInput::poll() {
     const ULONGLONG now = GetTickCount64();
     impl_->rx = impl_->ry = 0.0f;
     impl_->lx = impl_->ly = 0.0f;
+#ifdef VSPORT_WIN_SDL_INPUT
+    if (impl_->sdl) return pad::apply_button_map(impl_->sdl_poll(), map_);
+#endif
     return pad::apply_button_map(static_cast<u16>(impl_->poll_xinput(now) | impl_->poll_dinput(now)), map_);
 }
 
@@ -293,6 +411,15 @@ void Win32GamepadInput::set_rumble(bool small_motor, u8 large_motor) {
     // both scaled by the strength setting
     const u32 k = impl_->rumble_strength;
     const WORD left = static_cast<WORD>(large_motor * 257u * k / 100u), right = small_motor ? static_cast<WORD>(40000u * k / 100u) : WORD{0};
+#ifdef VSPORT_WIN_SDL_INPUT
+    if (impl_->sdl) {
+        const bool changed = left != impl_->rumble_left || right != impl_->rumble_right;
+        impl_->rumble_left  = left;
+        impl_->rumble_right = right;
+        impl_->sdl_rumble(left, right, changed);
+        return;
+    }
+#endif
     if (left == impl_->rumble_left && right == impl_->rumble_right) return;
     impl_->rumble_left  = left;
     impl_->rumble_right = right;

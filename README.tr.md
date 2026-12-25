@@ -39,7 +39,7 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
     ekran kartı, kenar ışığı, köşe hassasiyeti, 3D doku yumuşatma.
   - **Ekran:** pencere / tam ekran, **görüntü oranı** (4:3, 10:7, 3:2, 16:10, 16:9, 21:9, 32:9 ya
     da pencereyi doldur), pencere boyutu (480p, 720p, 960p, 1080p, 1200p, 1440p, 4K; genişlik orana
-    göre ayarlanır), filtre (keskin piksel, yumuşak, CRT tarama çizgileri), **renk körlüğü
+    göre ayarlanır), filtre (keskin piksel, yumuşak, CRT tarama çizgileri, keskinleştirilmiş: yumuşak görüntüye uyarlanabilir keskinleştirme), **renk körlüğü
     filtresi** (protanopi, döteranopi, tritanopi: göremediğiniz renk farkları görebildiğiniz
     renklere kaydırılır; Linux / Android menüsünde de var), tam sayı ölçekleme.
   - **Çizim:** yüksek çözünürlüklü görüntüyü kimin çizeceği. **Ekran kartı** (varsayılan,
@@ -78,9 +78,9 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
     yankısı için yoğun kullanır, varsayılan açık) ve **kübik ara değerleme** (örnekler arasında
     doğrusal yerine kübik geçiş; tizler biraz daha temiz, varsayılan kapalı, gerçek PS1 doğrusala
     yakındır). Komut satırı: `--reverb 0/1`, `--cubic`.
-  - **Titreşim:** oyun DualShock titreşimini kullanır; Xbox / XInput uyumlu kontrolcülerde çalışır
-    (Kontroller sayfasından şiddeti %25–%100 arasında seçilebilir ya da kapatılabilir; DirectInput
-    kontrolcülerde henüz yok).
+  - **Titreşim:** oyun DualShock titreşimini kullanır; Xbox, DualShock 4, DualSense, Switch Pro ve
+    SDL'in tanıdığı diğer kontrolcülerde çalışır (Kontroller sayfasından şiddeti %25–%100 arasında
+    seçilebilir ya da kapatılabilir).
   - **Anlık kayıt:** oyunun kayıt noktalarından bağımsız olarak **F5** kaydeder, **F7** yükler, **F6** kayıt
     yuvasını değiştirir (1–5; dosyalar hafıza kartının yanında, `VagrantStory_durumN.vss`; yanında o anın küçük bir resmi durur, F6 bunu kayıt zamanıyla birlikte gösterir). Hafıza kartı
     anlık kayda dahil değildir: bir durumu yüklemek kartta yapılmış kayıtları geri almaz.
@@ -90,6 +90,8 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
     dosyasına GameShark / Action Replay biçiminde yazılır (`[Hile adı]` satırı, altında `80012345 03E7`
     gibi kodlar; `[Ad] off` kapalı hile). Desteklenen türler: 80, 30, D0–D3, E0–E3. Kodlar oyunun
     sürümüne özeldir (Avrupa sürümü: SLES-02754). "Hile dosyasını aç…" dosyayı açıklamasıyla oluşturur.
+    Oyunda **F1 → Hile kodları** hileleri listeler: hepsi birden ya da her biri tek tek orada açılıp
+    kapatılabilir, dosya da hemen güncellenir.
   - **Ara kare üretimi (Grafik sayfası):** oyun 2 vblank'te bir yeni kare gösterir
     (25 fps). Açıkken her yeni karenin öncesinde, her poligonu önceki ve yeni karedeki yerinin tam
     ortasında çizen bir ara kare gösterilir; görüntü 50 fps akar. Oyunun kendisi değişmez (oyun
@@ -178,7 +180,7 @@ tıklamak yeterlidir (konsol penceresi açılmaz):
 - Oyun içinde **F11** / **Alt+Enter** tam ekran, **F4** filtre, **F3** görüntü oranı (sırayla),
   **Shift+F3** 3D genişletme, **M** ses, **F1** (kolda **L3 + R3**) oyun içi menü (açıkken oyun
   bekler: anlık kayıt / yükleme, yuva, görüntü oranı, 3D genişletme, görüntü filtresi, iç
-  çözünürlük, ara kare, renk filtresi, diyalog yazısı, ara sahne hızı (2× / 3×; bir tuş basılıyken hızlanmaz), PAL 60 Hz, ses düzeyi, hız satırı, oyun süresi, fotoğraf modu, ekran görüntüsü için HUD'u gizleme, çıkış;
+  çözünürlük, ara kare, renk filtresi, diyalog yazısı, ara sahne hızı (2× / 3×; bir tuş basılıyken hızlanmaz), PAL 60 Hz, ses düzeyi, hız satırı, oyun süresi, parlaklık, yazı boyutu, fotoğraf modu, ekran görüntüsü için HUD'u gizleme, hile kodları (her biri ayrı açılıp kapanır), çıkış;
   değişiklikler anında uygulanır ve saklanır), **P** fotoğraf modu (yalnızca alanda yürürken: oyun durur, sağ çubuk ya da J/L/I/K kamerayı döndürür ve eğer, HUD gizlenir, F12 resmi kaydeder, Start ya da P çıkar), **F12** ekran görüntüsü: bildirimler olmadan, PNG olarak exe'nin yanındaki `screenshots` klasörüne, **F9** sağ üst köşede hız satırı (ekrana gelen kare/s,
   oyunun kendi kare hızı, emülasyon hızı); bu değişiklikler de kaydedilir. **Esc** çıkış (onay
   sorulur). Başarım bildirimlerinde ikinci satırda başarımın neyle açıldığı yazar; sayaçlı
@@ -385,8 +387,9 @@ ABD sürümünde (SLUS-01040) bu koruma yoktur.
    Oyun, seçtiği video kipine göre gerçek zamanlı hızda (PAL 50 Hz / NTSC 60 Hz) çalışır.
 
    **Kontroller:** Klavye ve gamepad birlikte kullanılabilir; kontrolcü oyun açıkken de takılabilir.
-   Xbox ve XInput uyumlu kontrolcüler XInput ile, DualShock 4 / DualSense ve diğer genel
-   gamepad'ler DirectInput ile okunur. Sol analog çubuk yön tuşu gibi davranır.
+   Kontrolcüler Linux'taki gibi SDL3 ile okunur (Xbox, DualShock 4, DualSense, Switch Pro, 8BitDo
+   ve daha birçoğu); SDL başlatılamazsa XInput ve DirectInput kullanılır. Sol analog çubuk yön tuşu
+   gibi davranır.
 
    | PS1 | Klavye | Xbox (XInput) | DualShock 4 / DualSense |
    |---|---|---|---|
@@ -399,7 +402,7 @@ ABD sürümünde (SLUS-01040) bu koruma yoktur.
    | L2 / R2 | `E` / `R` | LT / RT | L2 / R2 |
    | START | `Enter` | Menu (Start) | Options |
    | SELECT | `Backspace` | View (Back) | Share / Create |
-   | Serbest kamera | `J` / `L` döndür, `I` / `K` eğ | sağ çubuk | sağ çubuk |
+   | Serbest kamera | `J` / `L` döndür, `I` / `K` eğ ya da sağ tuş basılıyken fareyi oynat | sağ çubuk | sağ çubuk |
 
    **Serbest kamera:** Sağ çubuk kamerayı oyunun 45 derecelik L1/R1 adımlarına bağlı kalmadan
    istediğiniz açıya döndürür (sağ-sol) ve eğer (yukarı-aşağı). Yürüyüş yönü kameraya uyar; L1/R1

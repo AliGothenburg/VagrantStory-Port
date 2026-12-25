@@ -1,4 +1,5 @@
 #include "vsport/win32_audio.hpp"
+#include "vsport/audio_resampler.hpp"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -9,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -17,13 +19,13 @@ namespace vsport {
 #ifdef _WIN32
 namespace {
 
-// Queue depth the WASAPI path aims for, in 44.1 kHz frames. It starts low and grows by one
-// step after an underrun (a host frame that came late), up to the old WinMM pool size, and
-// shrinks by one step again after a while without one: a one-off hitch (window dragged, state
-// loaded, another program busy) no longer keeps the extra latency for the rest of the session.
-constexpr u32 WASAPI_TARGET_MIN  = 1764; // 40 ms
-constexpr u32 WASAPI_TARGET_STEP = 441;  // 10 ms
-constexpr u32 WASAPI_TARGET_MAX  = 5292; // 120 ms
+// Queue depth the WASAPI path aims for, in milliseconds. It starts low and grows by one step
+// after an underrun (a host frame that came late), up to the old WinMM pool size, and shrinks by
+// one step again after a while without one: a one-off hitch (window dragged, state loaded,
+// another program busy) no longer keeps the extra latency for the rest of the session.
+constexpr u32 WASAPI_TARGET_MIN_MS  = 40;
+constexpr u32 WASAPI_TARGET_STEP_MS = 10;
+constexpr u32 WASAPI_TARGET_MAX_MS  = 120;
 constexpr ULONGLONG WASAPI_SHRINK_AFTER_MS = 10000;
 
 template <typename T> void release(T*& p) {
@@ -45,13 +47,19 @@ struct Win32AudioOut::Impl {
     IAudioClient* client       = nullptr;
     IAudioRenderClient* render = nullptr;
     u32 buffer_frames  = 0;
-    u32 target_frames  = WASAPI_TARGET_MIN;
+    u32 target_ms      = WASAPI_TARGET_MIN_MS;
+    u32 device_rate    = 44100; // The sound card's own rate: the SPU's sound is resampled to it
+    StereoResampler resampler;
+    QueueRateControl rate;
+    std::vector<s16> out;
     bool started       = false;
     bool primed        = false; // Something was written since the start, so an empty queue is an underrun
     bool com_owned     = false;
     u32 sample_rate    = 44100;
     DWORD retry_tick   = 0;     // Device lost (unplugged headphones): when to try reopening
     ULONGLONG calm_since = 0;   // Last underrun or shrink step
+    u64 dropped_frames = 0;     // Sound thrown away to keep the delay down (heard as a skip)
+    u32 underruns      = 0;     // Times the queue ran dry (heard as a gap)
 
     std::vector<s16> staging;
 
@@ -66,22 +74,30 @@ struct Win32AudioOut::Impl {
         release(en);
         if (FAILED(hr)) { release(client); return false; }
 
+        // 16-bit stereo at the rate the sound card mixes at (usually 48 kHz): the resampling to it
+        // is ours (StereoResampler), Windows only converts the sample format and channels
+        device_rate = sample_rate;
+        WAVEFORMATEX* mix = nullptr;
+        if (SUCCEEDED(client->GetMixFormat(&mix)) && mix != nullptr) {
+            if (mix->nSamplesPerSec >= 22050 && mix->nSamplesPerSec <= 384000) device_rate = mix->nSamplesPerSec;
+            CoTaskMemFree(mix);
+        }
         WAVEFORMATEX wfx{};
         wfx.wFormatTag      = WAVE_FORMAT_PCM;
         wfx.nChannels       = 2;
-        wfx.nSamplesPerSec  = sample_rate;
+        wfx.nSamplesPerSec  = device_rate;
         wfx.wBitsPerSample  = 16;
         wfx.nBlockAlign     = 4;
-        wfx.nAvgBytesPerSec = sample_rate * 4u;
-        // The mixer converts 44.1 kHz s16 to the device format itself
+        wfx.nAvgBytesPerSec = device_rate * 4u;
         const DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
         const REFERENCE_TIME buffer_100ns = 2000000; // 200 ms room; the queue is kept far below that
         hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, buffer_100ns, 0, &wfx, nullptr);
         if (SUCCEEDED(hr)) hr = client->GetBufferSize(&buffer_frames);
         if (SUCCEEDED(hr)) hr = client->GetService(__uuidof(IAudioRenderClient), reinterpret_cast<void**>(&render));
         if (FAILED(hr)) { close_wasapi(); return false; }
-        target_frames = WASAPI_TARGET_MIN;
+        target_ms = WASAPI_TARGET_MIN_MS;
         started = primed = false;
+        resampler.reset();
         return true;
     }
 
@@ -187,9 +203,20 @@ void Win32AudioOut::shutdown() {
     backend_ = nullptr;
 }
 
+std::string Win32AudioOut::stats() const {
+#ifdef _WIN32
+    char s[128];
+    std::snprintf(s, sizeof s, "%u Hz, %llu frames dropped, %u times ran dry, speed %.4f..%.4f", impl_->device_rate,
+                  static_cast<unsigned long long>(impl_->dropped_frames), impl_->underruns, impl_->rate.lowest(), impl_->rate.highest());
+    return s;
+#else
+    return {};
+#endif
+}
+
 u32 Win32AudioOut::queue_ms() const noexcept {
 #ifdef _WIN32
-    if (impl_->client != nullptr) return impl_->target_frames * 1000u / impl_->sample_rate;
+    if (impl_->client != nullptr) return impl_->target_ms;
     if (impl_->hwave != nullptr) return static_cast<u32>(Impl::NUM_BUFFERS * Impl::FRAMES_PER_BUFFER * 1000u / impl_->sample_rate);
 #endif
     return 0;
@@ -211,26 +238,43 @@ void Win32AudioOut::pump_from_spu(PsxSpu& spu) {
             const ULONGLONG now = GetTickCount64();
             if (m.calm_since == 0) m.calm_since = now;
             if (m.started && m.primed && padding == 0) {
-                if (m.target_frames < WASAPI_TARGET_MAX) m.target_frames += WASAPI_TARGET_STEP; // Ran dry: allow a little more queue
+                if (m.target_ms < WASAPI_TARGET_MAX_MS) m.target_ms += WASAPI_TARGET_STEP_MS; // Ran dry: allow a little more queue
+                ++m.underruns;
                 m.calm_since = now;
-            } else if (m.target_frames > WASAPI_TARGET_MIN && now - m.calm_since >= WASAPI_SHRINK_AFTER_MS) {
-                m.target_frames -= WASAPI_TARGET_STEP; // Steady for a while: give the latency back
+            } else if (m.target_ms > WASAPI_TARGET_MIN_MS && now - m.calm_since >= WASAPI_SHRINK_AFTER_MS) {
+                m.target_ms -= WASAPI_TARGET_STEP_MS; // Steady for a while: give the latency back
                 m.calm_since = now;
             }
-            const u32 target = std::min(m.target_frames, m.buffer_frames);
-            u32 want         = padding < target ? target - padding : 0u;
-            want             = std::min<u32>(want, static_cast<u32>(spu.buffered_frames()));
+            // Everything the SPU made goes into the resampler; what waits there and in the sound
+            // card is the delay, which the speed keeps at the target (in SPU frames)
+            if (const std::size_t n = spu.buffered_frames(); n > 0) {
+                const std::size_t got = spu.pop_samples(m.staging, n);
+                m.resampler.push(m.staging.data(), got);
+            }
+            const double ratio  = static_cast<double>(PsxSpu::SAMPLE_RATE) / static_cast<double>(m.device_rate);
+            const u32 target    = std::min(m.target_ms * m.device_rate / 1000u, m.buffer_frames); // Device frames
+            // The queue holds the target plus one game frame: a frame's sound arrives at once
+            const double target_in = static_cast<double>(target) * ratio + PsxSpu::SAMPLE_RATE / 50.0;
+            const double level_in  = m.resampler.buffered() + static_cast<double>(padding) * ratio;
+            // Far too much (fast forward, a long pause): the oldest sound goes, as before
+            if (level_in > target_in * 2.0 + PsxSpu::SAMPLE_RATE / 10.0) {
+                m.dropped_frames += m.resampler.drop_to(static_cast<std::size_t>(target_in));
+            }
+            const double speed = m.started ? m.rate.update(level_in, target_in) : 1.0;
+            // Not started yet: wait until the queue can be filled to the target once
+            const bool ready = m.started || m.resampler.buffered() >= static_cast<double>(target) * ratio;
+            const u32 want   = (ready && padding < target) ? target - padding : 0u;
             if (want > 0) {
-                BYTE* dst = nullptr;
-                hr        = m.render->GetBuffer(want, &dst);
-                if (SUCCEEDED(hr)) {
-                    const std::size_t got = spu.pop_samples(m.staging, want);
-                    mix_out(reinterpret_cast<s16*>(dst), m.staging.data(), got, muted_, volume_percent_);
-                    if (got < want) {
-                        std::fill(reinterpret_cast<s16*>(dst) + got * 2u, reinterpret_cast<s16*>(dst) + want * 2u, s16{0});
+                m.out.resize(static_cast<std::size_t>(want) * 2u);
+                const std::size_t got = m.resampler.pull(m.out.data(), want, ratio * speed);
+                if (got > 0) {
+                    BYTE* dst = nullptr;
+                    hr        = m.render->GetBuffer(static_cast<UINT32>(got), &dst);
+                    if (SUCCEEDED(hr)) {
+                        mix_out(reinterpret_cast<s16*>(dst), m.out.data(), got, muted_, volume_percent_);
+                        hr = m.render->ReleaseBuffer(static_cast<UINT32>(got), 0);
+                        m.primed = true;
                     }
-                    hr = m.render->ReleaseBuffer(want, 0);
-                    m.primed = true;
                 }
             }
             if (SUCCEEDED(hr) && !m.started && m.primed) {
@@ -242,15 +286,8 @@ void Win32AudioOut::pump_from_spu(PsxSpu& spu) {
             m.close_wasapi();
             m.retry_tick = GetTickCount();
         }
-        // Sound left in the SPU queue is latency too. It only grows when the host runs faster
-        // than the sound card (fast-forward, clock drift), so drop the part beyond two frames.
-        const std::size_t keep = static_cast<std::size_t>(PsxSpu::SAMPLE_RATE / 30u);
-        if (spu.buffered_frames() > keep + m.target_frames) {
-            spu.pop_samples(m.staging, spu.buffered_frames() - keep);
-        }
         return;
     }
-
     if (m.hwave == nullptr) {
         // Keep SPU queue trimmed even if no speaker device is open
         if (spu.buffered_frames() > PsxSpu::SAMPLE_RATE) {

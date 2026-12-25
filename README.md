@@ -43,7 +43,7 @@ that file to play (no console window opens):
     renderer, graphics card, rim light, vertex precision, 3D texture filter.
   - **Display:** window / fullscreen, **aspect ratio** (4:3, 10:7, 3:2, 16:10, 16:9, 21:9, 32:9 or
     fill the window), window size (480p, 720p, 960p, 1080p, 1200p, 1440p, 4K; the width follows the
-    ratio), filter (sharp pixels, smooth, CRT scanlines), **colour blindness filter** (protanopia,
+    ratio), filter (sharp pixels, smooth, CRT scanlines, sharpened: smooth with contrast-adaptive sharpening), **colour blindness filter** (protanopia,
     deuteranopia, tritanopia: colour differences you cannot see are moved into colours you can;
     also in the Linux / Android menu), integer scaling.
   - **Renderer:** who draws the high-resolution picture. **Graphics card** (default, Direct3D 11)
@@ -83,9 +83,8 @@ that file to play (no console window opens):
     dungeons, on by default) and **cubic interpolation** (a cubic instead of linear blend between
     samples; slightly cleaner highs, off by default; the real PS1 is close to linear). Command
     line: `--reverb 0/1`, `--cubic`.
-  - **Vibration:** the game uses DualShock vibration; it works with Xbox / XInput compatible
-    controllers (strength 25–100% or off on the Controls page; not yet available for DirectInput
-    controllers).
+  - **Vibration:** the game uses DualShock vibration; it works with Xbox, DualShock 4, DualSense,
+    Switch Pro and other controllers SDL knows (strength 25–100% or off on the Controls page).
   - **Save states:** separate from the game's own save points, **F5** saves, **F7** loads and **F6**
     changes the slot (1–5; the files sit next to the memory card as `VagrantStory_durumN.vss`, with a small picture of the moment that F6 shows together with the save time). The
     memory card is not part of a save state: loading a state does not undo saves made on the card.
@@ -95,7 +94,8 @@ that file to play (no console window opens):
     to the exe in GameShark / Action Replay format (a `[Cheat name]` line followed by codes such as
     `80012345 03E7`; `[Name] off` is a disabled cheat). Supported types: 80, 30, D0–D3, E0–E3. Codes
     are specific to the game's release (European release: SLES-02754). "Open cheat file…" creates
-    the file with an explanation.
+    the file with an explanation. In the game, **F1 → Cheat codes** lists them: all of them or
+    each one can be switched on and off there, and the file is updated at once.
   - **Frame interpolation (Graphics page):** the game shows a new frame every 2
     vblanks (25 fps). When on, before each new frame an in-between frame is shown that draws every
     polygon exactly halfway between its place in the previous and the new frame, so the picture
@@ -192,7 +192,7 @@ that file to play (no console window opens):
   **Shift+F3** 3D widening, **M** sound, **F1** (or **L3 + R3** on a controller) the in-game menu
   (the game waits while it is open: save / load state, slot, aspect ratio, 3D widening, picture
   filter, internal resolution, frame interpolation, colour filter, dialogue text, cutscene speed (2× / 3×; never while a button is held), PAL 60 Hz,
-  volume, speed line, play time, photo mode, hide the HUD for screenshots, quit; changes apply at once and are kept), **P** photo mode (walking in the field only: the game stands still, the right stick or J/L/I/K turns and tilts the camera, the HUD is hidden, F12 saves the picture, Start or P leaves), **F12** screenshot: the picture without notices, as PNG in the `screenshots` folder next to the exe, **F9** speed line in the top right corner (pictures on screen
+  volume, speed line, play time, brightness, text size, photo mode, hide the HUD for screenshots, cheat codes (each one on or off), quit; changes apply at once and are kept), **P** photo mode (walking in the field only: the game stands still, the right stick or J/L/I/K turns and tilts the camera, the HUD is hidden, F12 saves the picture, Start or P leaves), **F12** screenshot: the picture without notices, as PNG in the `screenshots` folder next to the exe, **F9** speed line in the top right corner (pictures on screen
   per second, the game's own frame rate, emulation speed); these changes are saved too. **Esc**
   quits (it asks first). Achievement notices show what the achievement was for on a second line,
   and progress of measured achievements (such as "5/10") shows briefly.
@@ -412,9 +412,9 @@ The US release (SLUS-01040) has no such protection.
    The game runs at real-time speed for the video mode it picks (PAL 50 Hz / NTSC 60 Hz).
 
    **Controls:** keyboard and gamepad can be used together; a controller can be plugged in while
-   the game is running. Xbox and XInput compatible controllers are read through XInput,
-   DualShock 4 / DualSense and other generic gamepads through DirectInput. The left analogue stick
-   acts like the d-pad.
+   the game is running. Controllers are read through SDL3 (Xbox, DualShock 4, DualSense, Switch
+   Pro, 8BitDo and many more), as on Linux; if SDL cannot start, XInput and DirectInput are used.
+   The left analogue stick acts like the d-pad.
 
    | PS1 | Keyboard | Xbox (XInput) | DualShock 4 / DualSense |
    |---|---|---|---|
@@ -427,7 +427,7 @@ The US release (SLUS-01040) has no such protection.
    | L2 / R2 | `E` / `R` | LT / RT | L2 / R2 |
    | START | `Enter` | Menu (Start) | Options |
    | SELECT | `Backspace` | View (Back) | Share / Create |
-   | Free camera | `J` / `L` turn, `I` / `K` tilt | right stick | right stick |
+   | Free camera | `J` / `L` turn, `I` / `K` tilt, or move the mouse with the right button held | right stick | right stick |
 
    **Free camera:** the right stick turns the camera (left-right) and tilts it (up-down) to any
    angle, without being tied to the game's 45-degree L1/R1 steps. Walking direction follows the

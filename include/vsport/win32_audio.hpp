@@ -4,6 +4,7 @@
 #include "vsport/types.hpp"
 
 #include <span>
+#include <string>
 
 namespace vsport {
 
@@ -32,6 +33,8 @@ public:
     void set_volume(u32 percent) noexcept { volume_percent_ = percent > 100u ? 100u : percent; }
     [[nodiscard]] u32 volume() const noexcept { return volume_percent_; }
 
+    // For the log: output rate, sound dropped, times the queue ran dry
+    [[nodiscard]] std::string stats() const;
     // Pulls synthesized stereo frames from PsxSpu and queues them to Windows audio hardware
     void pump_from_spu(PsxSpu& spu);
 

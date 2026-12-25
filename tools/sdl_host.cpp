@@ -2,6 +2,7 @@
 // Window, sound, controllers, touch buttons and an in-game menu through SDL3; the picture is
 // drawn by the processor (software upscaled picture) and shown with SDL's renderer (OpenGL /
 // Vulkan / GLES underneath). Settings are the same VagrantStory.ini as on Windows.
+#include "vsport/audio_resampler.hpp"
 #include "vsport/cdrom_iso.hpp"
 #include "vsport/cheats.hpp"
 #include "vsport/analog_walk.hpp"
@@ -494,6 +495,8 @@ struct Gamepads {
 struct Audio {
     SDL_AudioStream* stream = nullptr;
     std::vector<s16> buf;
+    QueueRateControl rate; // SDL resamples to the device; the speed keeps its queue at the target
+    u64 dropped = 0;
     bool muted = false;
     int volume = 100;
 
@@ -513,15 +516,21 @@ struct Audio {
         if (p) SDL_PauseAudioStreamDevice(stream);
         else SDL_ResumeAudioStreamDevice(stream);
     }
-    // Everything the SPU has made goes to SDL; while more than ~150 ms is waiting (fast forward,
-    // a slow start) new sound is dropped so the delay never grows
+    // Everything the SPU has made goes to SDL. The device's clock and the game's never match
+    // exactly: the speed (at most half a percent off) keeps about 60 ms queued, so the sound
+    // neither runs dry nor has to be dropped. Only far too much (fast forward) is dropped.
     void pump(PsxSpu& spu) {
         const std::size_t n = spu.buffered_frames();
         if (n == 0) return;
         const std::size_t got = spu.pop_samples(buf, n);
         if (!stream || got == 0) return;
-        const int queued = SDL_GetAudioStreamQueued(stream);
-        if (queued > static_cast<int>(PsxSpu::SAMPLE_RATE * 4u * 15u / 100u)) return;
+        const double queued = static_cast<double>(SDL_GetAudioStreamQueued(stream)) / 4.0; // SPU frames
+        const double target = PsxSpu::SAMPLE_RATE * 0.06 + PsxSpu::SAMPLE_RATE / 50.0;
+        if (queued > target * 2.0 + PsxSpu::SAMPLE_RATE / 10.0) {
+            dropped += got;
+            return;
+        }
+        SDL_SetAudioStreamFrequencyRatio(stream, static_cast<float>(rate.update(queued, target)));
         SDL_PutAudioStreamData(stream, buf.data(), static_cast<int>(got * 4u));
     }
     void close() {
@@ -1484,7 +1493,9 @@ App::GameEnd App::run_game() {
         SDL_SetRenderDrawColor(video.renderer, 0, 0, 0, 255);
         SDL_RenderClear(video.renderer);
         if (video.have_picture) {
-            const SDL_FRect dst = Video::fit(d.w, d.h, aspect_value(), settings.integer_scale, rt.gpu().display_height());
+            // Movies (24-bit colour) and the title screen (an uploaded image) keep their 4:3 shape
+        const float shown_aspect = (rt.gpu().is_24bit_display() || rt.gpu().display_is_image()) ? 4.0f / 3.0f : aspect_value();
+        const SDL_FRect dst = Video::fit(d.w, d.h, shown_aspect, settings.integer_scale, rt.gpu().display_height());
             SDL_RenderTexture(video.renderer, video.tex, nullptr, &dst);
         }
         touch.draw(d, touch_held);
@@ -1952,6 +1963,7 @@ int main(int argc, char** argv) {
 
     if (!app.hidden) app.save_settings();
     app.cover.stop();
+    host_log("Sound: speed %.4f..%.4f, %llu frames dropped", app.audio.rate.lowest(), app.audio.rate.highest(), static_cast<unsigned long long>(app.audio.dropped));
     host_log("Shutting down");
     app.gamepads.close();
     app.audio.close();

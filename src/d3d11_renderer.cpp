@@ -33,6 +33,8 @@ struct alignas(16) DisplayConstants {
     u32   hr_w;           // Upscaled VRAM width / height (1024*N, 512*N)
     u32   hr_h;
     u32   color_filter;   // Colour blindness filter (vsport/color_filter.hpp): 0 = off
+    float gamma;          // Brightness: the picture's colours to the power 1 / gamma (1 = as the game made it)
+    float pad_[3];        // To the 16-byte size constant buffers need
 };
 
 constexpr const char* kVramHlslSource = R"(
@@ -46,6 +48,7 @@ cbuffer DisplayCB : register(b0) {
     uint   hr_w;
     uint   hr_h;
     uint   color_filter;
+    float  gamma;
 };
 
 // Colour blindness filter, the same as vsport/color_filter.hpp (keep the numbers in step): the
@@ -156,7 +159,25 @@ float4 PSPicture(VSOut pin) {
     float2 tex_coord = pin.uv * disp_size;
 
     const float2 ratio = disp_size / max(view_size, float2(1.0f, 1.0f));
-    if (shader_mode != 2u && use_hr != 0u && max(ratio.x, ratio.y) > 1.05f) {
+    const bool area = use_hr != 0u && max(ratio.x, ratio.y) > 1.05f;
+    if (shader_mode == 3u) {
+        // Sharpened: the smooth (or, when the picture is larger than the window, the averaged)
+        // picture, then contrast-adaptive sharpening over the four neighbours one screen pixel
+        // away: strong where the picture is flat, gentle at edges that are already hard
+        const float2 step = max(ratio, float2(1.0f, 1.0f));
+        const float2 rr = max(ratio, float2(1.0f, 1.0f));
+        const float3 c = area ? SampleArea(tex_coord, rr) : SampleBilinear(tex_coord);
+        const float3 n = area ? SampleArea(tex_coord + float2(0.0f, -step.y), rr) : SampleBilinear(tex_coord + float2(0.0f, -step.y));
+        const float3 s = area ? SampleArea(tex_coord + float2(0.0f,  step.y), rr) : SampleBilinear(tex_coord + float2(0.0f,  step.y));
+        const float3 w = area ? SampleArea(tex_coord + float2(-step.x, 0.0f), rr) : SampleBilinear(tex_coord + float2(-step.x, 0.0f));
+        const float3 e = area ? SampleArea(tex_coord + float2( step.x, 0.0f), rr) : SampleBilinear(tex_coord + float2( step.x, 0.0f));
+        const float3 mn = min(c, min(min(n, s), min(w, e)));
+        const float3 mx = max(c, max(max(n, s), max(w, e)));
+        const float3 amp = sqrt(saturate(min(mn, 1.0f - mx) / max(mx, 1e-4f)));
+        const float3 wgt = amp * -0.2f; // Peak sharpness 0.2 (CAS's "sharpness 1" is -0.2)
+        return float4(saturate((c + wgt * (n + s + w + e)) / (1.0f + 4.0f * wgt)), 1.0f);
+    }
+    if (shader_mode != 2u && area) {
         return float4(SampleArea(tex_coord, max(ratio, float2(1.0f, 1.0f))), 1.0f);
     }
 
@@ -199,7 +220,10 @@ float4 PSPicture(VSOut pin) {
 }
 
 float4 PSMain(VSOut pin) : SV_TARGET {
-    return float4(ColorFilter(PSPicture(pin).rgb), 1.0f);
+    float3 c = ColorFilter(PSPicture(pin).rgb);
+    // Brightness (gamma): dark parts brighten most, black and white stay as they are
+    if (gamma != 1.0f) c = pow(max(c, 0.0f), 1.0f / gamma);
+    return float4(c, 1.0f);
 }
 )";
 
@@ -252,6 +276,7 @@ struct D3D11Renderer::Impl {
         ComPtr<ID3D11ShaderResourceView> srv;
         std::wstring text;
         u32 w = 0, h = 0, for_h = 0; // Texture size; backbuffer height it was made for
+        float for_scale = 1.0f;      // Text size it was made with
         int font_div = 30;           // Font height = backbuffer height / font_div
         bool left_lines = false;     // Several lines aligned left (the in-game menu)
         std::vector<u32> image;      // Optional picture above the text (0xFFRRGGBB)
@@ -264,13 +289,21 @@ struct D3D11Renderer::Impl {
     TextBox notice, stats, menu;
 
     // Renders a text box with GDI (grey-scale antialiasing) into a premultiplied-alpha texture
-    bool build_text(TextBox& box, u32 screen_h) {
+    bool build_text(TextBox& box, u32 screen_h, float scale) {
         box.tex.Reset();
         box.srv.Reset();
         box.for_h = screen_h;
+        box.for_scale = scale;
         if (box.text.empty()) return false;
         const std::wstring& overlay_text = box.text;
-        const int font_px = std::max(12, static_cast<int>(screen_h) / box.font_div);
+        int font_px = std::max(12, static_cast<int>(static_cast<float>(screen_h) / static_cast<float>(box.font_div) * scale));
+        if (box.left_lines) {
+            // The menu always fits on the screen: at a large text size or in a low window its lines
+            // get smaller (a Segoe UI line is about 1.35 font heights, plus the padding)
+            const int lines = 1 + static_cast<int>(std::count(overlay_text.begin(), overlay_text.end(), L'\n'));
+            const int fit = static_cast<int>(static_cast<float>(screen_h) * 0.94f / (static_cast<float>(lines) * 1.35f + 1.0f));
+            font_px = std::max(10, std::min(font_px, fit));
+        }
         const int pad = font_px / 2;
         HDC dc = CreateCompatibleDC(nullptr);
         HFONT font = CreateFontW(-font_px, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
@@ -411,6 +444,7 @@ const char* D3D11Renderer::shader_mode_name() const noexcept {
         case UpscaleShaderMode::SharpPixel:   return txt("Sharp pixels (anti-shimmer)", "Keskin Piksel (Anti-Shimmer)");
         case UpscaleShaderMode::SmoothLinear: return txt("Smooth bilinear", "Yumuşak Bilinear");
         case UpscaleShaderMode::TrinitronCrt: return "Trinitron CRT";
+        case UpscaleShaderMode::Sharpened:    return txt("Sharpened", "Keskinleştirilmiş");
     }
     return txt("Sharp pixels", "Keskin Piksel");
 }
@@ -768,6 +802,9 @@ void D3D11Renderer::present_vram(const PsxGpu& gpu, bool full_vram, float aspect
     // 2. Compute aspect-preserving viewport (chosen aspect, whole window, or 2:1 full VRAM)
     const float win_w = static_cast<float>(std::max<u32>(1u, impl_->backbuf_w));
     const float win_h = static_cast<float>(std::max<u32>(1u, impl_->backbuf_h));
+    // Movies (24-bit colour) and pictures that are an uploaded image (the title screen) are plain
+    // 4:3 pictures with nothing to widen: they keep their shape with black beside them
+    if (!full_vram && (gpu.is_24bit_display() || gpu.display_is_image()) && (aspect <= 0.0f || aspect > 4.0f / 3.0f)) aspect = 4.0f / 3.0f;
     const bool fill = !full_vram && aspect <= 0.0f;
     const float target_aspect = full_vram ? 2.0f : (fill ? win_w / win_h : aspect);
 
@@ -809,6 +846,7 @@ void D3D11Renderer::present_vram(const PsxGpu& gpu, bool full_vram, float aspect
         cb->hr_w           = PsxGpu::VRAM_WIDTH * std::max<u32>(1u, s);
         cb->hr_h           = PsxGpu::VRAM_HEIGHT * std::max<u32>(1u, s);
         cb->color_filter   = color_filter_;
+        cb->gamma          = gamma_;
         impl_->context->Unmap(impl_->cbuffer.Get(), 0);
     }
 
@@ -876,7 +914,7 @@ void D3D11Renderer::present_vram(const PsxGpu& gpu, bool full_vram, float aspect
     const auto draw_text = [&](Impl::TextBox& box, int where) { // 0 = bottom centre, 1 = top right, 2 = centre
         const bool centred_bottom = where == 0;
         if (box.text.empty() || !impl_->ps_overlay || !impl_->blend_premul) return;
-        if (!box.srv || box.for_h != impl_->backbuf_h) impl_->build_text(box, impl_->backbuf_h);
+        if (!box.srv || box.for_h != impl_->backbuf_h || box.for_scale != text_scale_) impl_->build_text(box, impl_->backbuf_h, text_scale_);
         if (!box.srv) return;
         const float margin = std::floor(static_cast<float>(impl_->backbuf_h) * 0.03f);
         D3D11_VIEWPORT ov{};

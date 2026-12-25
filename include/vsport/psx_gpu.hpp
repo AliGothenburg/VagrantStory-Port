@@ -56,6 +56,10 @@ public:
     [[nodiscard]] u32 display_width() const noexcept { return disp_width_; }
     [[nodiscard]] u32 display_height() const noexcept { return disp_height_; }
     [[nodiscard]] bool is_24bit_display() const noexcept { return (stat() & (1u << 21)) != 0; }
+    // The picture shown is mostly an image the game uploaded whole (the title screen) rather than
+    // drawn: a 4:3 picture with nothing to widen. Wide pictures show it at 4:3 with black beside
+    // it, and the 2D layer drawn over it is not narrowed (it already fits the image).
+    [[nodiscard]] bool display_is_image() const noexcept { return display_image_; }
     // GP1(03h): the game can switch the video output off (the TV then shows black), e.g. while it
     // prepares VRAM for a movie
     [[nodiscard]] bool display_enabled() const noexcept { return (stat() & (1u << 23)) == 0; }
@@ -205,7 +209,9 @@ private:
     bool hr_rim_ = false; // The polygon being drawn is a rim-light copy (soft / sharp mode)
     float hud_squash_ = 1.0f;
     bool hide_2d_ = false;
-    [[nodiscard]] bool hud_squash_on() const noexcept { return hud_squash_ < 0.999f && pgxp_ && pgxp_->enabled() && hr_scale_ > 1u; }
+    [[nodiscard]] bool hud_squash_on() const noexcept { return hud_squash_ < 0.999f && pgxp_ && pgxp_->enabled() && hr_scale_ > 1u && !display_image_; }
+    bool display_image_ = false; // See display_is_image (updated every vblank)
+    [[nodiscard]] bool compute_display_image() const;
     void squash_flat_prims(); // Applies hud_squash_ to the queued batch (flush_hr)
     // Makes the upscaled picture black beside where the narrowed 2D layer of this area goes
     // (native inclusive rectangle), after it was rebuilt from the native picture

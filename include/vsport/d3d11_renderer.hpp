@@ -16,8 +16,10 @@ namespace vsport {
 enum class UpscaleShaderMode : u32 {
     SharpPixel   = 0, // Sub-texel anti-shimmer sharp pixel filter
     SmoothLinear = 1, // Bilinear RGB555 interpolation
-    TrinitronCrt = 2  // Sony PVM / Trinitron scanline & aperture grille
+    TrinitronCrt = 2, // Sony PVM / Trinitron scanline & aperture grille
+    Sharpened    = 3  // Smooth, then contrast-adaptive sharpening (as AMD's CAS)
 };
+constexpr u32 UPSCALE_SHADER_MODES = 4;
 
 // Direct3D 11 Hardware-Accelerated Renderer (GPU VRAM upload + HLSL RGB555/RGB888 & CRT post-processing)
 class D3D11Renderer {
@@ -45,7 +47,7 @@ public:
     void present_vram(const PsxGpu& gpu, bool full_vram, float aspect, bool vsync = true);
 
     void cycle_shader_mode() noexcept {
-        shader_mode_ = static_cast<UpscaleShaderMode>((static_cast<u32>(shader_mode_) + 1u) % 3u);
+        shader_mode_ = static_cast<UpscaleShaderMode>((static_cast<u32>(shader_mode_) + 1u) % UPSCALE_SHADER_MODES);
     }
     [[nodiscard]] UpscaleShaderMode shader_mode() const noexcept { return shader_mode_; }
     void set_shader_mode(UpscaleShaderMode m) noexcept { shader_mode_ = m; }
@@ -73,8 +75,14 @@ public:
     void set_menu_text(const std::wstring& text);
     // Small speed line in the top right corner (empty = hidden)
     void set_stats_text(const std::wstring& text);
+    // Size of the port's own text (menu, notices, speed line): 1 = as made for the window height
+    void set_text_scale(float s) noexcept { text_scale_ = s < 0.5f ? 0.5f : (s > 2.0f ? 2.0f : s); }
+    [[nodiscard]] float text_scale() const noexcept { return text_scale_; }
     // Colour blindness filter over the whole picture (vsport/color_filter.hpp; 0 = off)
     void set_color_filter(int filter) noexcept { color_filter_ = static_cast<u32>(filter < 0 || filter > 3 ? 0 : filter); }
+    // Brightness of the picture as gamma (1 = as the game made it; above 1 brighter in the dark)
+    void set_gamma(float g) noexcept { gamma_ = g < 0.5f ? 0.5f : (g > 2.0f ? 2.0f : g); }
+    [[nodiscard]] float gamma() const noexcept { return gamma_; }
 
 private:
     struct Impl;
@@ -83,6 +91,7 @@ private:
     UpscaleShaderMode shader_mode_ = UpscaleShaderMode::SharpPixel;
     bool integer_scaling_          = false;
     u32 color_filter_              = 0;
+    float gamma_                   = 1.0f;
     bool device_lost_              = false;
     std::filesystem::path shot_path_;
     bool shot_ok_                  = false;
@@ -93,6 +102,7 @@ private:
 #endif
     std::string adapter_name_;
     const char* present_mode_ = "blt";
+    float text_scale_ = 1.0f;
     std::string dump_path_;
 };
 

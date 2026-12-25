@@ -1676,8 +1676,28 @@ void PsxGpu::set_frame_interpolation(bool on) {
     interp_clear();
 }
 
+bool PsxGpu::compute_display_image() const {
+    const s32 dx1 = static_cast<s32>(disp_vram_x_), dy1 = static_cast<s32>(disp_vram_y_);
+    const s32 dx2 = dx1 + static_cast<s32>(disp_width_) - 1, dy2 = dy1 + static_cast<s32>(disp_height_) - 1;
+    const auto overlap = [](s32 ax1, s32 ay1, s32 ax2, s32 ay2, s32 bx1, s32 by1, s32 bx2, s32 by2) -> s64 {
+        const s64 w = std::min(ax2, bx2) - std::max(ax1, bx1) + 1, h = std::min(ay2, by2) - std::max(ay1, by1) + 1;
+        return w > 0 && h > 0 ? w * h : 0;
+    };
+    const s64 need = static_cast<s64>(disp_width_) * disp_height_ * 7 / 10;
+    for (const TexUpload& u : uploads_) {
+        const s32 ux2 = u.x + u.w - 1, uy2 = u.y + u.h - 1;
+        s64 intact = overlap(u.x, u.y, ux2, uy2, dx1, dy1, dx2, dy2);
+        if (intact < need) continue;
+        // What was drawn over it since does not count (overlapping damage counts twice: on the safe side)
+        for (u32 i = 0; i < u.ndamage; ++i) intact -= overlap(u.dmg[i][0], u.dmg[i][1], u.dmg[i][2], u.dmg[i][3], dx1, dy1, dx2, dy2);
+        if (intact >= need) return true;
+    }
+    return false;
+}
+
 void PsxGpu::on_vblank() noexcept {
     ++vb_count_;
+    display_image_ = !uploads_.empty() && compute_display_image();
     // All in-between pictures shown (their last vblank is over): the new picture stays
     if (alt_count_ != 0 && (vb_count_ - alt_vb_ - 1u) * presents_per_vb_ >= alt_count_ && vb_count_ - alt_vb_ > 1u) alt_count_ = 0;
 }

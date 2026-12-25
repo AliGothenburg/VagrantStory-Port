@@ -1,0 +1,58 @@
+# Builds the port on Windows and Linux and runs the tests on every push and pull request.
+# Only the public code is built: no disc, no generated game code (VSPORT_LINK_AOT=OFF), the same
+# way the release programs are made. The built programs are kept for a week as run artifacts.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DVSPORT_LINK_AOT=OFF
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test
+        # The graphics card test runs on WARP, Direct3D's software device
+        run: ctest --test-dir build -C Release --output-on-failure
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VagrantStory-win64
+          path: build/Release/VagrantStory.exe
+          retention-days: 7
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools and SDL3's system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build libasound2-dev libpulse-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev \
+            libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl1-mesa-dev \
+            libdbus-1-dev libudev-dev libpipewire-0.3-dev libdecor-0-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVSPORT_LINK_AOT=OFF
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VagrantStory-linux-x64
+          path: build/VagrantStory
+          retention-days: 7
